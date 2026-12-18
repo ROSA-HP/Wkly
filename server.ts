@@ -6,6 +6,8 @@ import { createServer as createViteServer } from 'vite';
 import { connectDB } from './src/db/connection.js';
 import { router as taskRoutes } from './src/routes/taskRoutes.js';
 import { router as userRoutes, initDemoUser } from './src/routes/userRoutes.js';
+import { router as categoryRoutes } from './src/routes/categoryRoutes.js';
+import { router as projectRoutes } from './src/routes/projectRoutes.js';
 import { errorHandler, notFound } from './src/middleware/errorMiddleware.js';
 import {
   securityHeadersMiddleware,
@@ -36,6 +38,8 @@ export function createExpressApp() {
   // 5. API Routes
   app.use('/api/tasks', taskRoutes);
   app.use('/api/users', userRoutes);
+  app.use('/api/categories', categoryRoutes);
+  app.use('/api/projects', projectRoutes);
 
   // 6. 404 Not Found for unmatched /api routes
   app.use('/api', notFound);

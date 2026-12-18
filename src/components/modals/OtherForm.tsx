@@ -13,11 +13,12 @@ interface OtherFormProps {
   initialTask?: Task | null;
   defaultDay?: DayOfWeek;
   defaultDate?: string;
+  defaultTime?: string;
   onSave: (task: Omit<Task, 'id'>) => void;
   onClose: () => void;
 }
 
-export function OtherForm({ initialTask, defaultDay, defaultDate, onSave, onClose }: OtherFormProps) {
+export function OtherForm({ initialTask, defaultDay, defaultDate, defaultTime, onSave, onClose }: OtherFormProps) {
   const autonomousToday = getTodayInfo();
   const initialDay: DayOfWeek =
     initialTask?.day ||
@@ -33,7 +34,7 @@ export function OtherForm({ initialTask, defaultDay, defaultDate, onSave, onClos
   const [tag, setTag] = useState(initialTask?.details?.tag || initialTask?.subtitle || 'Life Admin');
   const [day, setDay] = useState<DayOfWeek>(initialDay);
   const [date, setDate] = useState<string>(initialDate);
-  const [time, setTime] = useState(initialTask?.time || '06:00 PM');
+  const [time, setTime] = useState(initialTask?.time || defaultTime || '06:00 PM');
   const [duration, setDuration] = useState(initialTask?.duration || '30 min');
   const [colorTint, setColorTint] = useState(initialTask?.colorTint || 'bg-[#fed7aa]');
   const [notes, setNotes] = useState(initialTask?.details?.notes || '');

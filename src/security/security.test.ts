@@ -612,6 +612,342 @@ async function main() {
       }
     );
 
+    // =========================================================================
+    // 7. PHASE 1 DATA FOUNDATION: CATEGORIES, PROJECTS, SCHEDULING & BOLA
+    // =========================================================================
+    await runCheck(
+      '7. Phase 1 Security & Data Integrity',
+      'Cross-User BOLA/IDOR Prevention on Categories, Projects, Project Notes, and Task Links',
+      async () => {
+        // User A creates a custom category and project
+        const catRes = await fetch(`${baseUrl}/api/categories`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserA}`,
+          },
+          body: JSON.stringify({
+            name: 'Robotics Lab',
+            color: 'Mint',
+            icon: 'cpu',
+            kind: 'studying',
+          }),
+        });
+        assert.equal(catRes.status, 201);
+        const catA = await catRes.json();
+
+        const projRes = await fetch(`${baseUrl}/api/projects`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserA}`,
+          },
+          body: JSON.stringify({
+            title: 'User A Secret Scholarship',
+            categoryId: catA.id,
+            color: 'Lavender',
+            deadline: '2026-12-30',
+          }),
+        });
+        assert.equal(projRes.status, 201);
+        const projA = await projRes.json();
+
+        // User B attempts BOLA access on User A's category, project, and project notes -> MUST fail 403
+        const catPutB = await fetch(`${baseUrl}/api/categories/${catA.id}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserB}`,
+          },
+          body: JSON.stringify({ name: 'Hijacked Category' }),
+        });
+        assert.equal(catPutB.status, 403);
+
+        const catDelB = await fetch(`${baseUrl}/api/categories/${catA.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${tokenUserB}` },
+        });
+        assert.equal(catDelB.status, 403);
+
+        const projGetB = await fetch(`${baseUrl}/api/projects/${projA.id}`, {
+          headers: { Authorization: `Bearer ${tokenUserB}` },
+        });
+        assert.equal(projGetB.status, 403);
+
+        const projPutB = await fetch(`${baseUrl}/api/projects/${projA.id}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserB}`,
+          },
+          body: JSON.stringify({ title: 'Hijacked Project' }),
+        });
+        assert.equal(projPutB.status, 403);
+
+        const projNoteB = await fetch(`${baseUrl}/api/projects/${projA.id}/notes`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserB}`,
+          },
+          body: JSON.stringify({ text: 'Unauthorized note' }),
+        });
+        assert.equal(projNoteB.status, 403);
+
+        const projDelB = await fetch(`${baseUrl}/api/projects/${projA.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${tokenUserB}` },
+        });
+        assert.equal(projDelB.status, 403);
+
+        // User B cannot attach a task to User A's projectId or categoryId -> MUST fail 403
+        const linkProjB = await fetch(`${baseUrl}/api/tasks`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserB}`,
+          },
+          body: JSON.stringify({
+            title: 'Cross-user link attempt',
+            projectId: projA.id,
+          }),
+        });
+        assert.equal(linkProjB.status, 403);
+
+        const linkCatB = await fetch(`${baseUrl}/api/tasks`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserB}`,
+          },
+          body: JSON.stringify({
+            title: 'Cross-user category attempt',
+            categoryId: catA.id,
+          }),
+        });
+        assert.equal(linkCatB.status, 403);
+
+        return 'Blocked all cross-user (BOLA) access across categories, projects, notes, and task foreign-key links (403).';
+      }
+    );
+
+    await runCheck(
+      '7. Phase 1 Security & Data Integrity',
+      'NoSQL Operator Injection in Query Params & Oversize Notes Rejection (>5000 chars)',
+      async () => {
+        // 1. NoSQL operator injection in query params
+        const q1 = await fetch(`${baseUrl}/api/tasks?status[$ne]=done`, {
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        assert.equal(q1.status, 400);
+
+        const q2 = await fetch(`${baseUrl}/api/tasks?projectId[$gt]=`, {
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        assert.equal(q2.status, 400);
+
+        // 2. Oversize notes (> 5000 chars) on task and project notes
+        const oversizeText = 'A'.repeat(5001);
+        const taskNoteRes = await fetch(`${baseUrl}/api/tasks`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserA}`,
+          },
+          body: JSON.stringify({
+            title: 'Task with oversize notes',
+            notes: oversizeText,
+          }),
+        });
+        assert.equal(taskNoteRes.status, 400);
+
+        const projRes = await fetch(`${baseUrl}/api/projects`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserA}`,
+          },
+          body: JSON.stringify({ title: 'Note Limit Project' }),
+        });
+        assert.equal(projRes.status, 201);
+        const proj = await projRes.json();
+
+        const projNoteRes = await fetch(`${baseUrl}/api/projects/${proj.id}/notes`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserA}`,
+          },
+          body: JSON.stringify({ text: oversizeText }),
+        });
+        assert.equal(projNoteRes.status, 400);
+
+        // Valid 5000-char task note succeeds
+        const valid5kRes = await fetch(`${baseUrl}/api/tasks`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenUserA}`,
+          },
+          body: JSON.stringify({
+            title: 'Task with 5000-char notes',
+            notes: 'B'.repeat(5000),
+          }),
+        });
+        assert.equal(valid5kRes.status, 201);
+        const saved5k = await valid5kRes.json();
+        assert.equal(saved5k.notes.length, 5000);
+
+        return 'Rejected NoSQL query-param operators and >5000-char notes (400), while preserving valid 5000-char notes.';
+      }
+    );
+
+    await runCheck(
+      '7. Phase 1 Security & Data Integrity',
+      'Project Hierarchy Cycle Detection, Max Depth (3), Rollups, Category Reassignment & Task Stats',
+      async () => {
+        // Create 3-level project hierarchy: P1 -> P2 -> P3
+        const p1 = await (
+          await fetch(`${baseUrl}/api/projects`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+            body: JSON.stringify({ title: 'Root Goal', deadline: '2026-12-31' }),
+          })
+        ).json();
+
+        const p2 = await (
+          await fetch(`${baseUrl}/api/projects`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+            body: JSON.stringify({ title: 'Phase 1 Sub', parentId: p1.id, deadline: '2026-12-25' }),
+          })
+        ).json();
+
+        const p3 = await (
+          await fetch(`${baseUrl}/api/projects`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+            body: JSON.stringify({ title: 'Leaf Sub', parentId: p2.id }),
+          })
+        ).json();
+        assert.ok(p1.id && p2.id && p3.id);
+
+        // Depth 4 must fail
+        const p4Res = await fetch(`${baseUrl}/api/projects`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+          body: JSON.stringify({ title: 'Too Deep', parentId: p3.id }),
+        });
+        assert.equal(p4Res.status, 400);
+
+        // Self-cycle & descendant-cycle must fail
+        const selfCycleRes = await fetch(`${baseUrl}/api/projects/${p1.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+          body: JSON.stringify({ parentId: p1.id }),
+        });
+        assert.equal(selfCycleRes.status, 400);
+
+        const descCycleRes = await fetch(`${baseUrl}/api/projects/${p1.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+          body: JSON.stringify({ parentId: p3.id }),
+        });
+        assert.equal(descCycleRes.status, 400);
+
+        // Create custom category + 2 tasks under P1/P3 (1 done scheduled, 1 todo unscheduled)
+        const customCat = await (
+          await fetch(`${baseUrl}/api/categories`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+            body: JSON.stringify({ name: 'Math', color: 'Pink', icon: 'calculator', kind: 'studying' }),
+          })
+        ).json();
+
+        const catsRes = await fetch(`${baseUrl}/api/categories`, {
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        const allCats = await catsRes.json();
+        const fallbackOtherCat = allCats.find((c: any) => c.kind === 'other' && c.id !== customCat.id);
+        assert.ok(fallbackOtherCat);
+
+        const tScheduled = await (
+          await fetch(`${baseUrl}/api/tasks`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+            body: JSON.stringify({
+              title: 'Scheduled Math Block',
+              categoryId: customCat.id,
+              projectId: p3.id,
+              scheduledStart: '2026-12-17T10:00:00.000Z',
+              durationMinutes: 90,
+              status: 'done',
+            }),
+          })
+        ).json();
+        assert.equal(tScheduled.completed, true);
+        assert.equal(tScheduled.category, 'STUDYING');
+
+        const tUnscheduled = await (
+          await fetch(`${baseUrl}/api/tasks`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+            body: JSON.stringify({
+              title: 'Unscheduled Backlog Task',
+              categoryId: customCat.id,
+              projectId: p1.id,
+              scheduledStart: null,
+              durationMinutes: 30,
+            }),
+          })
+        ).json();
+        assert.equal(tUnscheduled.scheduledStart, null);
+
+        // Verify rollup on root project P1 includes descendant P3 task (1 done / 2 total = 0.5)
+        const rollupRes = await fetch(`${baseUrl}/api/projects/${p1.id}`, {
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        const projDetail = await rollupRes.json();
+        assert.equal(projDetail.rollup.totalTasks, 2);
+        assert.equal(projDetail.rollup.doneTasks, 1);
+        assert.equal(projDetail.rollup.progress, 0.5);
+        assert.equal(projDetail.rollup.nextDeadline, '2026-12-25');
+
+        // Verify scheduled=false filter and /api/tasks/stats
+        const unschedRes = await fetch(`${baseUrl}/api/tasks?scheduled=false`, {
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        const unschedTasks = await unschedRes.json();
+        assert.ok(unschedTasks.some((t: any) => t.id === tUnscheduled.id));
+        assert.equal(unschedTasks.some((t: any) => t.id === tScheduled.id), false);
+
+        const statsRes = await fetch(`${baseUrl}/api/tasks/stats?from=2026-12-14&to=2026-12-20`, {
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        assert.equal(statsRes.status, 200);
+        const stats = await statsRes.json();
+        assert.ok(stats.blocks >= 1 && stats.minutesScheduled >= 90);
+
+        // Deleting category with tasks must fail without reassignTo, and succeed with reassignTo
+        const delWithoutReassign = await fetch(`${baseUrl}/api/categories/${customCat.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        assert.equal(delWithoutReassign.status, 400);
+
+        const delWithReassign = await fetch(
+          `${baseUrl}/api/categories/${customCat.id}?reassignTo=${fallbackOtherCat.id}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${tokenUserA}` },
+          }
+        );
+        assert.equal(delWithReassign.status, 200);
+
+        return 'Verified 3-level hierarchy, cycle rejection, project rollup, unscheduled filter, /stats, and category delete reassignment.';
+      }
+    );
+
     console.log('\n================================================================');
     console.log(` ALL ${results.length}/${results.length} SECURITY CHECKS PASSED SUCCESSFULLY!`);
     console.log('================================================================');

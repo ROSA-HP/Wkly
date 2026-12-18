@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 
 export const MAX_JSON_DEPTH = 6;
 export const MAX_ARRAY_ITEMS = 50;
-export const MAX_STRING_LENGTH = 4000;
+export const MAX_STRING_LENGTH = 10000;
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -120,8 +120,10 @@ export const securityHeadersMiddleware = (req: Request, res: Response, next: Nex
   // 2. Prevent MIME-type sniffing
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
-  // 3. Clickjacking protection (SAMEORIGIN allows AI Studio preview iframe on same origin)
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  // 3. Clickjacking protection on API routes (HTML pages rely on CSP frame-ancestors for AI Studio iframe preview)
+  if (req.path.startsWith('/api')) {
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  }
 
   // 4. Modern XSS Header (0 in favor of strong Content-Security-Policy per OWASP)
   res.setHeader('X-XSS-Protection', '0');
@@ -157,7 +159,7 @@ export const securityHeadersMiddleware = (req: Request, res: Response, next: Nex
 export const corsPolicyMiddleware = (req: Request, res: Response, next: NextFunction) => {
   const origin = req.headers.origin;
   const allowedOriginPattern =
-    /^https?:\/\/(localhost(:\d+)?|127\.0\.0\.1(:\d+)?|[a-z0-9-]+\.europe-west2\.run\.app)$/;
+    /^https?:\/\/(localhost(:\d+)?|127\.0\.0\.1(:\d+)?|[a-z0-9-]+(\.[a-z0-9-]+)*\.run\.app)$/;
 
   if (origin) {
     if (allowedOriginPattern.test(origin)) {

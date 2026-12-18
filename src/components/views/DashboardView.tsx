@@ -1,17 +1,61 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { Task, DayOfWeek, ModalState, TaskCategory } from '../../types';
+import {
+  Category,
+  DayOfWeek,
+  ModalState,
+  Project,
+  Task,
+} from '../../types';
 import { DayColumn } from '../dashboard/DayColumn';
-import { DayInfo, getWeekDays, extractTaskYmd, getWeekNumber } from '../../utils/dateUtils';
+import {
+  DayInfo,
+  getWeekDays,
+  extractTaskYmd,
+  getWeekNumber,
+  computeWeekScheduleStats,
+} from '../../utils/dateUtils';
+import {
+  COLOR_NAME_THEMES,
+  getCategoryMaterialIcon,
+} from '../../utils/colorThemes';
+import { resolveCategoryForTask } from '../../utils/timelineUtils';
 import { FabMenu } from '../dashboard/FabMenu';
 import { MobileDashboardView } from './MobileDashboardView';
+import { MobileTimelineView } from './MobileTimelineView';
 import { WklyLogo } from '../layout/WklyLogo';
+import {
+  CreateCategoryPayload,
+  QuickAddTaskPayload,
+  TasksPanel,
+} from '../tasks/TasksPanel';
+import { TimelineView } from '../timeline/TimelineView';
+
+export type DashboardViewMode = 'cards' | 'timeline';
 
 interface DashboardViewProps {
   tasks: Task[];
+  categories: Category[];
+  projects: Project[];
+  viewMode: DashboardViewMode;
+  onChangeViewMode: (mode: DashboardViewMode) => void;
   onOpenModal: (modal: ModalState) => void;
   onTaskClick: (task: Task) => void;
   onAddTaskDay?: (day: DayOfWeek, dateStr: string) => void;
+  onOpenFullBuilderAtSlot?: (day: DayOfWeek, dateStr: string, timeStr: string) => void;
   onUpdateTask?: (taskId: string, updatedFields: Partial<Task>) => void;
+  onQuickCreateScheduledTask: (payload: Omit<Task, 'id'>) => Promise<void> | void;
+  onScheduleOrMoveTask: (
+    taskId: string,
+    patch: Partial<Task>,
+    historyLabel: string
+  ) => Promise<void> | void;
+  onQuickAddUnscheduledTask: (payload: QuickAddTaskPayload) => Promise<void> | void;
+  onCreateCategory: (payload: CreateCategoryPayload) => Promise<Category | null>;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  isLoading?: boolean;
   isDarkMode?: boolean;
   onToggleDarkMode?: () => void;
   onLogout?: () => void;
@@ -46,17 +90,33 @@ function parseTimeToMinutes(timeStr?: string, isoDate?: string): number {
 
 export function DashboardView({
   tasks,
+  categories,
+  projects,
+  viewMode,
+  onChangeViewMode,
   onOpenModal,
   onTaskClick,
   onAddTaskDay,
+  onOpenFullBuilderAtSlot,
   onUpdateTask,
+  onQuickCreateScheduledTask,
+  onScheduleOrMoveTask,
+  onQuickAddUnscheduledTask,
+  onCreateCategory,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  isLoading = false,
   isDarkMode,
   onToggleDarkMode,
   onLogout,
 }: DashboardViewProps) {
-  const [selectedCategory, setSelectedCategory] = useState<'ALL' | TaskCategory>('ALL');
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('ALL');
+  const [selectedProjectFilter, setSelectedProjectFilter] = useState<string>('ALL');
   const [weekOffset, setWeekOffset] = useState<number>(0);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isCardsTasksDrawerOpen, setIsCardsTasksDrawerOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -91,54 +151,119 @@ export function DashboardView({
     [weekDays]
   );
 
-  // Active tasks for the week in view (matched strictly by task date)
+  // Active scheduled tasks for the week in view (excluding unscheduled tasks where scheduledStart === null)
   const activeWeekTasks = useMemo(() => {
     return tasks.filter((task) => {
+      if (task.scheduledStart === null) {
+        return false;
+      }
+      if (task.scheduledStart) {
+        const ymd = task.scheduledStart.slice(0, 10);
+        return currentWeekDateStrs.has(ymd);
+      }
       const taskYmd = extractTaskYmd(task);
       if (taskYmd) {
         return currentWeekDateStrs.has(taskYmd);
       }
-      // Fallback only if task has no date at all
       return weekOffset === 0;
     });
   }, [tasks, currentWeekDateStrs, weekOffset]);
 
+  // Apply project filter first so category chip counts stay coherent with project selection if selected
+  const projectScopedWeekTasks = useMemo(() => {
+    if (selectedProjectFilter === 'ALL') return activeWeekTasks;
+    if (selectedProjectFilter === 'NONE') {
+      return activeWeekTasks.filter((t) => !t.projectId);
+    }
+    return activeWeekTasks.filter((t) => t.projectId === selectedProjectFilter);
+  }, [activeWeekTasks, selectedProjectFilter]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const cat of categories) {
+      counts[cat.id] = 0;
+    }
+    for (const task of projectScopedWeekTasks) {
+      const resolved = resolveCategoryForTask(task, categories);
+      if (resolved) {
+        counts[resolved.id] = (counts[resolved.id] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [projectScopedWeekTasks, categories]);
+
   const filteredTasks = useMemo(() => {
-    return selectedCategory === 'ALL'
-      ? activeWeekTasks
-      : activeWeekTasks.filter((t) => t.category === selectedCategory);
-  }, [activeWeekTasks, selectedCategory]);
+    if (selectedCategoryFilter === 'ALL') {
+      return projectScopedWeekTasks;
+    }
+    return projectScopedWeekTasks.filter((t) => {
+      const resolved = resolveCategoryForTask(t, categories);
+      if (resolved) return resolved.id === selectedCategoryFilter;
+      return t.categoryId === selectedCategoryFilter;
+    });
+  }, [projectScopedWeekTasks, selectedCategoryFilter, categories]);
+
+  // Also keep full-dataset filtered scheduled tasks for TimelineView (which may use custom week start/range)
+  const allFilteredScheduledTasks = useMemo(() => {
+    return tasks.filter((t) => {
+      if (t.scheduledStart === null) return false;
+      if (selectedProjectFilter !== 'ALL') {
+        if (selectedProjectFilter === 'NONE' && t.projectId) return false;
+        if (selectedProjectFilter !== 'NONE' && t.projectId !== selectedProjectFilter) return false;
+      }
+      if (selectedCategoryFilter !== 'ALL') {
+        const resolved = resolveCategoryForTask(t, categories);
+        if (resolved ? resolved.id !== selectedCategoryFilter : t.categoryId !== selectedCategoryFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [tasks, selectedProjectFilter, selectedCategoryFilter, categories]);
 
   const getTasksForDay = (dayObj: DayInfo) =>
     filteredTasks
       .filter((task) => {
+        if (task.scheduledStart) {
+          return task.scheduledStart.slice(0, 10) === dayObj.dateStr;
+        }
         const taskYmd = extractTaskYmd(task);
         if (taskYmd) {
-          // Strictly match task date to column date
           return taskYmd === dayObj.dateStr;
         }
-        // Fallback for legacy tasks without any date value
         return weekOffset === 0 && task.day === dayObj.name;
       })
       .slice()
       .sort((a, b) => parseTimeToMinutes(a.time, a.date) - parseTimeToMinutes(b.time, b.date));
 
-  const trainingCount = activeWeekTasks.filter((task) => task.category === 'TRAINING').length;
-  const studyCount = activeWeekTasks.filter((task) => task.category === 'STUDYING').length;
-  const otherCount = activeWeekTasks.filter((task) => task.category === 'OTHER').length;
+  const weekScheduleStats = useMemo(() => {
+    return computeWeekScheduleStats(filteredTasks, startDay.dateStr, endDay.dateStr);
+  }, [filteredTasks, startDay.dateStr, endDay.dateStr]);
 
-  const totalWeeklyHours = useMemo(() => {
-    const hrs = filteredTasks.reduce((acc, t) => {
-      if (!t.duration) return acc + 1.0;
-      const matchMin = t.duration.match(/(\d+)\s*m/i);
-      if (matchMin) return acc + parseInt(matchMin[1], 10) / 60;
-      const matchHr = t.duration.match(/(\d+(?:\.\d+)?)\s*h/i);
-      if (matchHr) return acc + parseFloat(matchHr[1]);
-      const num = parseInt(t.duration, 10);
-      return acc + (isNaN(num) ? 1.0 : num / 60);
-    }, 0);
-    return Math.round(hrs * 10) / 10;
-  }, [filteredTasks]);
+  const unscheduledCount = useMemo(
+    () => tasks.filter((t) => t.scheduledStart === null).length,
+    [tasks]
+  );
+
+  // Mobile category bridge for preserved MobileDashboardView
+  const mobileLegacyCategory = useMemo(() => {
+    if (selectedCategoryFilter === 'ALL') return 'ALL' as const;
+    const cat = categories.find((c) => c.id === selectedCategoryFilter);
+    if (!cat) return 'ALL' as const;
+    if (cat.kind === 'training') return 'TRAINING' as const;
+    if (cat.kind === 'studying') return 'STUDYING' as const;
+    return 'OTHER' as const;
+  }, [selectedCategoryFilter, categories]);
+
+  const handleMobileSelectCategory = (cat: 'ALL' | 'TRAINING' | 'STUDYING' | 'OTHER' | 'RECOVERY') => {
+    if (cat === 'ALL') {
+      setSelectedCategoryFilter('ALL');
+      return;
+    }
+    const kind = cat === 'TRAINING' || cat === 'RECOVERY' ? 'training' : cat === 'STUDYING' ? 'studying' : 'other';
+    const matched = categories.find((c) => c.kind === kind);
+    setSelectedCategoryFilter(matched ? matched.id : 'ALL');
+  };
 
   const handleQuickAddTask = () => {
     const today = weekDays.find((d) => d.isToday) || weekDays[0];
@@ -149,29 +274,60 @@ export function DashboardView({
     }
   };
 
+  const getChipClasses = (cat: Category, isSelected: boolean) => {
+    if (!isSelected) {
+      return 'bg-white dark:bg-[#161922] text-slate-800 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50 dark:hover:bg-[#1E232E]';
+    }
+    const theme = COLOR_NAME_THEMES[cat.color] || COLOR_NAME_THEMES.Yellow;
+    return `${theme.cardClasses} text-slate-900 dark:text-[#F3F4F6] font-black`;
+  };
+
   return (
     <section className="flex-1 flex flex-col relative min-h-screen bg-[#FCF9F8] dark:bg-[#0B0D11] transition-colors duration-200 animate-in fade-in">
-      {/* Mobile & Tablet Stitch Layout (Visible on screens <= 1024px via @media CSS) */}
+      {/* Mobile & Tablet Layout (Visible on screens <= 1024px via @media CSS) */}
       <div className="wkly-mobile-tablet-only w-full">
-        <MobileDashboardView
-          tasks={tasks}
-          weekDays={weekDays}
-          weekOffset={weekOffset}
-          onSetWeekOffset={setWeekOffset}
-          onResetWeekOffset={() => setWeekOffset(0)}
-          selectedCategory={selectedCategory}
-          onSelectCategory={setSelectedCategory}
-          onTaskClick={onTaskClick}
-          onAddTaskDay={onAddTaskDay}
-          onUpdateTask={onUpdateTask}
-          isDarkMode={isDarkMode}
-          onToggleDarkMode={onToggleDarkMode}
-        />
+        {viewMode === 'timeline' ? (
+          <MobileTimelineView
+            tasks={tasks}
+            scheduledTasks={allFilteredScheduledTasks}
+            categories={categories}
+            projects={projects}
+            weekOffset={weekOffset}
+            onSetWeekOffset={setWeekOffset}
+            onResetWeekOffset={() => setWeekOffset(0)}
+            onSwitchToCards={() => onChangeViewMode('cards')}
+            onTaskClick={onTaskClick}
+            onQuickCreateScheduledTask={onQuickCreateScheduledTask}
+            onScheduleOrMoveTask={onScheduleOrMoveTask}
+            onQuickAddUnscheduledTask={onQuickAddUnscheduledTask}
+            onCreateCategory={onCreateCategory}
+            isDarkMode={isDarkMode}
+            onToggleDarkMode={onToggleDarkMode}
+          />
+        ) : (
+          <MobileDashboardView
+            tasks={tasks}
+            weekDays={weekDays}
+            weekOffset={weekOffset}
+            onSetWeekOffset={setWeekOffset}
+            onResetWeekOffset={() => setWeekOffset(0)}
+            selectedCategory={mobileLegacyCategory}
+            onSelectCategory={handleMobileSelectCategory}
+            onTaskClick={onTaskClick}
+            onAddTaskDay={onAddTaskDay}
+            onUpdateTask={onUpdateTask}
+            isDarkMode={isDarkMode}
+            onToggleDarkMode={onToggleDarkMode}
+            onSwitchToTimeline={() => onChangeViewMode('timeline')}
+            onOpenTasksDrawer={() => setIsCardsTasksDrawerOpen(true)}
+            unscheduledCount={unscheduledCount}
+          />
+        )}
       </div>
 
-      {/* Desktop 7-Day Grid Layout (Visible on screens > 1024px via @media CSS) */}
+      {/* Desktop Layout (Visible on screens > 1024px via @media CSS) */}
       <div className="wkly-desktop-only w-full flex-col flex-1">
-        {/* Top Unified Laptop Navbar (Sticky) */}
+        {/* Top Unified Navbar (Sticky, shared across Cards & Timeline) */}
         <header className="sticky top-0 z-40 bg-white dark:bg-[#161922] border-b-2 border-black dark:border-[#383F50] px-5 py-2.5 flex items-center justify-between gap-4 font-display transition-colors shadow-xs">
           {/* Left: Brand Identity + Athlete Title */}
           <div className="flex items-center gap-3 shrink-0">
@@ -190,8 +346,8 @@ export function DashboardView({
             </div>
           </div>
 
-          {/* Center: Week Navigation Control Bar */}
-          <div className="flex items-center gap-2">
+          {/* Center: Week Navigation Control Bar + View Switcher */}
+          <div className="flex items-center gap-2.5">
             <div className="flex items-center bg-[#FCF9F8] dark:bg-[#1E232E] border-2 border-black dark:border-[#383F50] rounded-lg shadow-[2px_2px_0px_#000] dark:shadow-[2px_2px_0px_#000000] overflow-hidden text-xs font-bold">
               <button
                 type="button"
@@ -201,7 +357,7 @@ export function DashboardView({
               >
                 <span className="material-symbols-outlined text-[16px] leading-none">chevron_left</span>
               </button>
-              
+
               <div className="px-3 py-1 flex items-center gap-2 select-none">
                 <span className="material-symbols-outlined text-[15px] text-slate-400 dark:text-[#9CA3AF] leading-none">
                   calendar_month
@@ -235,6 +391,44 @@ export function DashboardView({
                 <span className="hidden lg:inline">Current Week</span>
               </button>
             )}
+
+            {/* Cards | Timeline View Switcher */}
+            <div
+              role="group"
+              aria-label="Schedule View Switcher"
+              className="flex items-center bg-[#FCF9F8] dark:bg-[#1E232E] border-2 border-black dark:border-[#383F50] rounded-lg shadow-[2px_2px_0px_#000] overflow-hidden text-[11px] font-black"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('cards')}
+                aria-pressed={viewMode === 'cards'}
+                className={`px-2.5 py-1.5 flex items-center gap-1 cursor-pointer transition-colors border-r-2 border-black dark:border-[#383F50] ${
+                  viewMode === 'cards'
+                    ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11]'
+                    : 'text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-200 dark:hover:bg-[#2A3346]'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[14px] leading-none">
+                  view_week
+                </span>
+                <span>Cards</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('timeline')}
+                aria-pressed={viewMode === 'timeline'}
+                className={`px-2.5 py-1.5 flex items-center gap-1 cursor-pointer transition-colors ${
+                  viewMode === 'timeline'
+                    ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11]'
+                    : 'text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-200 dark:hover:bg-[#2A3346]'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[14px] leading-none">
+                  view_timeline
+                </span>
+                <span>Timeline</span>
+              </button>
+            </div>
           </div>
 
           {/* Right: Status Badges, Add Task, Night Mode Toggle, and User Profile */}
@@ -349,92 +543,209 @@ export function DashboardView({
           </div>
         </header>
 
-        {/* Subheader Filter Controls */}
+        {/* Subheader Filter Controls (Shared by Cards and Timeline) */}
         <div className="bg-[#F6F3F2] dark:bg-[#1E232E] border-b-2 border-black dark:border-[#383F50] px-5 py-2 flex flex-wrap items-center justify-between gap-3 text-xs font-bold font-display transition-colors">
           <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-custom pb-0.5">
             <span className="text-slate-500 dark:text-[#9CA3AF] uppercase tracking-wider text-[10px] font-black mr-1">
               Filter:
             </span>
             <button
-              onClick={() => setSelectedCategory('ALL')}
+              type="button"
+              onClick={() => setSelectedCategoryFilter('ALL')}
               className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer ${
-                selectedCategory === 'ALL'
+                selectedCategoryFilter === 'ALL'
                   ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11] border-black dark:border-white font-black'
                   : 'bg-white dark:bg-[#161922] text-slate-800 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50 dark:hover:bg-[#2E1850]'
               }`}
             >
-              ALL CATEGORIES ({activeWeekTasks.length})
+              ALL CATEGORIES ({projectScopedWeekTasks.length})
             </button>
-            <button
-              onClick={() => setSelectedCategory('TRAINING')}
-              className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
-                selectedCategory === 'TRAINING'
-                  ? 'bg-[#FFE4E6] dark:bg-[#2A161D] text-slate-900 dark:text-[#FB7185] border-black dark:border-[#FB7185] font-black'
-                  : 'bg-white dark:bg-[#161922] text-slate-800 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50 dark:hover:bg-[#2A161D]'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[15px] leading-none">fitness_center</span>
-              <span>TRAINING ({trainingCount})</span>
-            </button>
-            <button
-              onClick={() => setSelectedCategory('STUDYING')}
-              className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
-                selectedCategory === 'STUDYING'
-                  ? 'bg-[#BAE6FD] dark:bg-[#132637] text-slate-900 dark:text-[#38BDF8] border-black dark:border-[#38BDF8] font-black'
-                  : 'bg-white dark:bg-[#161922] text-slate-800 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50 dark:hover:bg-[#132637]'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[15px] leading-none">menu_book</span>
-              <span>STUDYING ({studyCount})</span>
-            </button>
-            <button
-              onClick={() => setSelectedCategory('OTHER')}
-              className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
-                selectedCategory === 'OTHER'
-                  ? 'bg-[#FEF08A] dark:bg-[#292312] text-slate-900 dark:text-[#FBBF24] border-black dark:border-[#FBBF24] font-black'
-                  : 'bg-white dark:bg-[#161922] text-slate-800 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50 dark:hover:bg-[#292312]'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[15px] leading-none">settings</span>
-              <span>OTHER ({otherCount})</span>
-            </button>
+
+            {categories.map((cat) => {
+              const isSelected = selectedCategoryFilter === cat.id;
+              const count = categoryCounts[cat.id] || 0;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategoryFilter(cat.id)}
+                  className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 uppercase ${getChipClasses(
+                    cat,
+                    isSelected
+                  )}`}
+                >
+                  <span className="material-symbols-outlined text-[15px] leading-none">
+                    {getCategoryMaterialIcon(cat)}
+                  </span>
+                  <span>
+                    {cat.name} ({count})
+                  </span>
+                </button>
+              );
+            })}
+
+            {/* Optional Project Filter */}
+            {projects.length > 0 && (
+              <div className="flex items-center gap-1 ml-1 pl-2 border-l-2 border-black/15 dark:border-white/15 shrink-0">
+                <span className="material-symbols-outlined text-[15px] text-slate-500 dark:text-[#9CA3AF]">
+                  folder
+                </span>
+                <select
+                  aria-label="Filter by project"
+                  value={selectedProjectFilter}
+                  onChange={(e) => setSelectedProjectFilter(e.target.value)}
+                  className="px-2 py-1 border-2 border-black dark:border-[#383F50] rounded bg-white dark:bg-[#161922] text-slate-900 dark:text-[#F3F4F6] text-[11px] font-black shadow-[1.5px_1.5px_0px_#000] cursor-pointer outline-none"
+                >
+                  <option value="ALL">All Projects</option>
+                  <option value="NONE">No Project</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
-          <div className="flex items-center gap-2 text-slate-600 dark:text-[#9CA3AF] font-bold text-[11px] whitespace-nowrap">
-            <span className="material-symbols-outlined text-[15px] leading-none text-slate-400">schedule</span>
-            <span>
-              <strong className="text-black dark:text-[#F3F4F6]">{filteredTasks.length}</strong> {filteredTasks.length === 1 ? 'block' : 'blocks'} · <strong className="text-black dark:text-[#F3F4F6]">{totalWeeklyHours}</strong> hrs scheduled
-            </span>
+
+          <div className="flex items-center gap-3 whitespace-nowrap">
+            {viewMode === 'cards' && (
+              <button
+                type="button"
+                onClick={() => setIsCardsTasksDrawerOpen((prev) => !prev)}
+                className={`px-2.5 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] text-[11px] font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  isCardsTasksDrawerOpen
+                    ? 'bg-[#8B5CF6] text-white border-black'
+                    : 'bg-white dark:bg-[#161922] text-slate-900 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[15px] leading-none">
+                  checklist
+                </span>
+                <span>Tasks ({unscheduledCount})</span>
+              </button>
+            )}
+
+            <div className="flex items-center gap-2 text-slate-600 dark:text-[#9CA3AF] font-bold text-[11px]">
+              <span className="material-symbols-outlined text-[15px] leading-none text-slate-400">
+                schedule
+              </span>
+              <span>
+                <strong className="text-black dark:text-[#F3F4F6]">
+                  {weekScheduleStats.blocks}
+                </strong>{' '}
+                {weekScheduleStats.blocks === 1 ? 'block' : 'blocks'} ·{' '}
+                <strong className="text-black dark:text-[#F3F4F6]">
+                  {weekScheduleStats.hoursScheduled}
+                </strong>{' '}
+                hrs scheduled
+              </span>
+            </div>
           </div>
         </div>
 
-        {/* 7-Day Grid */}
-        <div className="flex-1 p-6 overflow-x-auto scrollbar-custom">
-          <div className="grid grid-cols-7 gap-4 min-w-[1220px] items-stretch pb-24">
-            {weekDays.map((day, idx) => (
-              <div
-                key={`${day.name}-${day.dateStr}`}
-                style={{ animationDelay: `${idx * 60}ms` }}
-                className="animate-in fade-in slide-in-from-bottom-3 duration-300 fill-mode-both"
-              >
-                <DayColumn
-                  day={day}
-                  tasks={getTasksForDay(day)}
-                  onTaskClick={onTaskClick}
-                  onAddTask={(dayName, dateStr) => {
-                    if (onAddTaskDay) {
-                      onAddTaskDay(dayName, dateStr);
-                    } else {
-                      onOpenModal('task-chooser');
-                    }
-                  }}
-                />
-              </div>
-            ))}
+        {/* Main View Body */}
+        {viewMode === 'timeline' ? (
+          <TimelineView
+            tasks={tasks}
+            scheduledTasks={allFilteredScheduledTasks}
+            categories={categories}
+            projects={projects}
+            weekOffset={weekOffset}
+            onSetWeekOffset={setWeekOffset}
+            onResetWeekOffset={() => setWeekOffset(0)}
+            onBackToCards={() => onChangeViewMode('cards')}
+            onTaskClick={onTaskClick}
+            onQuickCreateScheduledTask={onQuickCreateScheduledTask}
+            onOpenFullBuilderAtSlot={(day, dateStr, timeStr) => {
+              if (onOpenFullBuilderAtSlot) {
+                onOpenFullBuilderAtSlot(day, dateStr, timeStr);
+              } else if (onAddTaskDay) {
+                onAddTaskDay(day, dateStr);
+              }
+            }}
+            onScheduleOrMoveTask={onScheduleOrMoveTask}
+            onQuickAddUnscheduledTask={onQuickAddUnscheduledTask}
+            onCreateCategory={onCreateCategory}
+            canUndo={canUndo}
+            canRedo={canRedo}
+            onUndo={onUndo}
+            onRedo={onRedo}
+            isLoading={isLoading}
+          />
+        ) : (
+          /* Existing 7-Day Grid (Preserved Baseline) */
+          <div className="flex-1 p-6 overflow-x-auto scrollbar-custom">
+            <div className="grid grid-cols-7 gap-4 min-w-[1220px] items-stretch pb-24">
+              {weekDays.map((day, idx) => (
+                <div
+                  key={`${day.name}-${day.dateStr}`}
+                  style={{ animationDelay: `${idx * 60}ms` }}
+                  className="animate-in fade-in slide-in-from-bottom-3 duration-300 fill-mode-both"
+                >
+                  <DayColumn
+                    day={day}
+                    tasks={getTasksForDay(day)}
+                    onTaskClick={onTaskClick}
+                    onAddTask={(dayName, dateStr) => {
+                      if (onAddTaskDay) {
+                        onAddTaskDay(dayName, dateStr);
+                      } else {
+                        onOpenModal('task-chooser');
+                      }
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         <FabMenu onOpenModal={onOpenModal} />
       </div>
+
+      {/* Slide-Over Tasks Drawer in Cards Mode (Desktop + Mobile Cards) */}
+      {viewMode === 'cards' && isCardsTasksDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex justify-end"
+          onClick={() => setIsCardsTasksDrawerOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm h-full p-3 sm:p-4 flex flex-col animate-in slide-in-from-right duration-200"
+          >
+            <TasksPanel
+              tasks={tasks}
+              categories={categories}
+              projects={projects}
+              isLoading={isLoading}
+              onTaskClick={(task) => {
+                setIsCardsTasksDrawerOpen(false);
+                onTaskClick(task);
+              }}
+              onQuickAddTask={onQuickAddUnscheduledTask}
+              onCreateCategory={onCreateCategory}
+              onQuickScheduleToday={(task) => {
+                const today = weekDays.find((d) => d.isToday) || weekDays[0];
+                if (!today) return;
+                const iso = `${today.dateStr}T09:00:00.000Z`;
+                onScheduleOrMoveTask(
+                  task.id,
+                  {
+                    scheduledStart: iso,
+                    date: iso,
+                    day: today.name,
+                    time: '09:00 AM',
+                  },
+                  `Scheduled "${task.title}"`
+                );
+              }}
+              onCollapse={() => setIsCardsTasksDrawerOpen(false)}
+              className="flex-1 h-full"
+            />
+          </div>
+        </div>
+      )}
     </section>
   );
 }

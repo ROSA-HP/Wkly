@@ -20,6 +20,9 @@ interface MobileDashboardViewProps {
   onUpdateTask?: (taskId: string, updatedFields: Partial<Task>) => void;
   isDarkMode?: boolean;
   onToggleDarkMode?: () => void;
+  onSwitchToTimeline?: () => void;
+  onOpenTasksDrawer?: () => void;
+  unscheduledCount?: number;
 }
 
 function parseTimeToMinutes(timeStr?: string, isoDate?: string): number {
@@ -100,6 +103,9 @@ export function MobileDashboardView({
   onUpdateTask,
   isDarkMode,
   onToggleDarkMode,
+  onSwitchToTimeline,
+  onOpenTasksDrawer,
+  unscheduledCount = 0,
 }: MobileDashboardViewProps) {
   // Find today's index in weekDays or default to Monday (0)
   const initialIndex = useMemo(() => {
@@ -199,6 +205,18 @@ export function MobileDashboardView({
             <span className="font-extrabold tracking-tight text-base sm:text-lg text-slate-900 dark:text-[#F3F4F6]">
               Wkly
             </span>
+            {onSwitchToTimeline && (
+              <div className="flex items-center bg-[#f6f3f2] dark:bg-[#1E232E] brutal-border rounded overflow-hidden text-[9px] font-black ml-1">
+                <span className="px-1.5 py-0.5 bg-[#8B5CF6] text-white">Cards</span>
+                <button
+                  type="button"
+                  onClick={onSwitchToTimeline}
+                  className="px-1.5 py-0.5 text-slate-700 dark:text-[#D1D5DB] cursor-pointer"
+                >
+                  Timeline
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
@@ -300,6 +318,15 @@ export function MobileDashboardView({
               </button>
             );
           })}
+          {onOpenTasksDrawer && (
+            <button
+              type="button"
+              onClick={onOpenTasksDrawer}
+              className="ml-auto px-2.5 py-1 text-[10px] font-black uppercase rounded brutal-border bg-[#E9D5FF] dark:bg-[#2E1850] text-slate-900 dark:text-[#F3F4F6] whitespace-nowrap cursor-pointer shrink-0"
+            >
+              Tasks ({unscheduledCount})
+            </button>
+          )}
         </div>
 
         {/* Main Daily Task Canvas Zone */}

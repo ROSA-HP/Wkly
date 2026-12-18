@@ -13,11 +13,12 @@ interface StudyFormProps {
   initialTask?: Task | null;
   defaultDay?: DayOfWeek;
   defaultDate?: string;
+  defaultTime?: string;
   onSave: (task: Omit<Task, 'id'>) => void;
   onClose: () => void;
 }
 
-export function StudyForm({ initialTask, defaultDay, defaultDate, onSave, onClose }: StudyFormProps) {
+export function StudyForm({ initialTask, defaultDay, defaultDate, defaultTime, onSave, onClose }: StudyFormProps) {
   const autonomousToday = getTodayInfo();
   const initialDay: DayOfWeek =
     initialTask?.day ||
@@ -32,7 +33,7 @@ export function StudyForm({ initialTask, defaultDay, defaultDate, onSave, onClos
   const [subject, setSubject] = useState(initialTask?.title || '');
   const [day, setDay] = useState<DayOfWeek>(initialDay);
   const [date, setDate] = useState<string>(initialDate);
-  const [time, setTime] = useState(initialTask?.time || '10:00 AM');
+  const [time, setTime] = useState(initialTask?.time || defaultTime || '10:00 AM');
   const [duration, setDuration] = useState(initialTask?.duration || '90 min');
   const [studyType, setStudyType] = useState(
     initialTask?.details?.studyType || 'Problem Set / Homework'

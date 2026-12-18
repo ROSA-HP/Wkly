@@ -14,11 +14,12 @@ interface TrainingFormProps {
   initialTask?: Task | null;
   defaultDay?: DayOfWeek;
   defaultDate?: string;
+  defaultTime?: string;
   onSave: (task: Omit<Task, 'id'>) => void;
   onClose: () => void;
 }
 
-export function TrainingForm({ initialTask, defaultDay, defaultDate, onSave, onClose }: TrainingFormProps) {
+export function TrainingForm({ initialTask, defaultDay, defaultDate, defaultTime, onSave, onClose }: TrainingFormProps) {
   const autonomousToday = getTodayInfo();
   const initialDay: DayOfWeek =
     initialTask?.day ||
@@ -33,7 +34,7 @@ export function TrainingForm({ initialTask, defaultDay, defaultDate, onSave, onC
   const [title, setTitle] = useState(initialTask?.title || '');
   const [day, setDay] = useState<DayOfWeek>(initialDay);
   const [date, setDate] = useState<string>(initialDate);
-  const [time, setTime] = useState(initialTask?.time || '08:00 AM');
+  const [time, setTime] = useState(initialTask?.time || defaultTime || '08:00 AM');
   const [duration, setDuration] = useState(initialTask?.duration || '60 min');
   const [colorTint, setColorTint] = useState(initialTask?.colorTint || 'bg-[#fce7f3]');
   const [notes, setNotes] = useState(initialTask?.details?.notes || '');

@@ -440,3 +440,86 @@ export function extractExercises(task: any): ExerciseItem[] {
 
   return [];
 }
+
+/**
+ * Extracts duration in minutes from durationMinutes, fixedData.durationMinutes, or legacy duration string.
+ */
+export function parseTaskDurationMinutes(task: {
+  durationMinutes?: number;
+  duration?: string;
+  fixedData?: { durationMinutes?: number };
+}): number {
+  if (typeof task?.durationMinutes === 'number' && Number.isFinite(task.durationMinutes)) {
+    return Math.min(1440, Math.max(1, Math.round(task.durationMinutes)));
+  }
+  if (
+    typeof task?.fixedData?.durationMinutes === 'number' &&
+    Number.isFinite(task.fixedData.durationMinutes)
+  ) {
+    return Math.min(1440, Math.max(1, Math.round(task.fixedData.durationMinutes)));
+  }
+  const durStr = String(task?.duration || '');
+  const minMatch = durStr.match(/(\d+)\s*m/i);
+  if (minMatch) return Math.min(1440, Math.max(1, parseInt(minMatch[1], 10)));
+  const hrMatch = durStr.match(/(\d+(?:\.\d+)?)\s*h/i);
+  if (hrMatch) return Math.min(1440, Math.max(1, Math.round(parseFloat(hrMatch[1]) * 60)));
+  const num = parseInt(durStr, 10);
+  return !isNaN(num) && num > 0 ? Math.min(1440, Math.max(1, num)) : 60;
+}
+
+/**
+ * Computes real scheduled blocks and hours scheduled for a given YYYY-MM-DD range
+ * from the normalized `scheduledStart` and `durationMinutes` fields (with legacy date fallback).
+ */
+export function computeWeekScheduleStats(
+  tasks: Array<{
+    scheduledStart?: string | null;
+    durationMinutes?: number;
+    duration?: string;
+    date?: string;
+    fixedData?: { day?: string; durationMinutes?: number };
+    details?: { isoDate?: string; date?: string };
+  }>,
+  fromYmd?: string,
+  toYmd?: string
+): {
+  weekStart: string;
+  weekEnd: string;
+  blocks: number;
+  hoursScheduled: number;
+  minutesScheduled: number;
+} {
+  const defaultWeek = getWeekDays(0);
+  const weekStart = fromYmd || defaultWeek[0].dateStr;
+  const weekEnd = toYmd || defaultWeek[6].dateStr;
+
+  const startMs = new Date(`${weekStart}T00:00:00.000Z`).getTime();
+  const endMs = new Date(`${weekEnd}T23:59:59.999Z`).getTime();
+
+  let blocks = 0;
+  let minutesScheduled = 0;
+
+  for (const task of tasks) {
+    if (task.scheduledStart === null) continue;
+    let ms: number;
+    if (task.scheduledStart) {
+      ms = new Date(task.scheduledStart).getTime();
+    } else {
+      const ymd = extractTaskYmd(task);
+      if (!ymd) continue;
+      ms = new Date(`${ymd}T12:00:00.000Z`).getTime();
+    }
+    if (isNaN(ms) || ms < startMs || ms > endMs) continue;
+    blocks += 1;
+    minutesScheduled += parseTaskDurationMinutes(task);
+  }
+
+  return {
+    weekStart,
+    weekEnd,
+    blocks,
+    minutesScheduled,
+    hoursScheduled: Math.round((minutesScheduled / 60) * 10) / 10,
+  };
+}
+

@@ -12,12 +12,13 @@ export function redactMongoUri(uri: string): string {
  * Defaults to mongodb://localhost:27017/wkly if MONGODB_URI is not set.
  */
 export const connectDB = async (): Promise<boolean> => {
+  mongoose.set('bufferCommands', false);
   const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/wkly';
   const safeUri = redactMongoUri(MONGODB_URI);
 
   try {
     await mongoose.connect(MONGODB_URI, {
-      serverSelectionTimeoutMS: 3000,
+      serverSelectionTimeoutMS: process.env.MONGODB_URI ? 3000 : 800,
     });
     console.log(`Successfully connected to MongoDB at: ${safeUri}`);
     return true;

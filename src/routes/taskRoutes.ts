@@ -6,11 +6,30 @@ import {
   ALLOWED_COLORS,
   ALLOWED_CANVAS_TYPES,
   ALLOWED_LAYOUT_SIZES,
+  ALLOWED_TASK_PRIORITIES,
+  ALLOWED_TASK_STATUSES,
   MAX_CANVAS_FIELDS,
+  MAX_TASK_NOTES_LENGTH,
 } from '../db/models/Task.js';
+import { fallbackTasks, FallbackTask } from '../db/memoryStore.js';
 import { initialTasks } from '../data.js';
 import { requireAuth, AuthRequest } from '../middleware/auth.js';
 import { sanitizeStringValue } from '../middleware/securityMiddleware.js';
+import {
+  ensureDefaultCategoriesForUser,
+  getCategoryByIdForUser,
+  mapKindToLegacyCategory,
+} from '../services/categoryService.js';
+import { getProjectByIdForUser } from '../services/projectService.js';
+import {
+  buildIdempotentMigrationPatch,
+  computeWeekScheduleStats,
+  inferColorNameFromTint,
+  normalizeTaskForResponse,
+  parseDurationMinutesFromLegacy,
+  parseTimeTo24hComponents,
+  sanitizeChecklistArray,
+} from '../services/taskNormalizer.js';
 import {
   getTodayInfo,
   getWeekDays,
@@ -31,42 +50,7 @@ import {
 } from '../middleware/tokenQuota.js';
 
 export const router = express.Router();
-
-export interface FallbackTask {
-  id: string;
-  userId: string;
-  title: string;
-  taskName?: string;
-  category: string;
-  color?: string;
-  date?: string;
-  fields?: Array<{ key: string; value: string | number }>;
-  fixedData?: {
-    taskName: string;
-    day: string;
-    startingTime: string;
-    durationMinutes: number;
-    color: string;
-  };
-  canvasFields?: Array<{
-    id?: string;
-    label: string;
-    value: any;
-    type: string;
-    layoutSize: string;
-    unit?: string;
-    subtitle?: string;
-  }>;
-  day: string;
-  time?: string;
-  duration?: string;
-  colorTint?: string;
-  subtitle?: string;
-  completed?: boolean;
-  details?: Record<string, any>;
-}
-
-let fallbackTasks: FallbackTask[] = [];
+export type { FallbackTask };
 
 const COLOR_TO_TINT: Record<string, string> = {
   Pink: 'bg-[#FFD1DC]',
@@ -316,30 +300,56 @@ export function normalizeTaskBody(body: Record<string, any>) {
         }))
     : undefined;
 
-  const candidateColor = fixedData?.color || body?.color || body?.details?.color;
+  const candidateColor =
+    fixedData?.color ||
+    body?.color ||
+    body?.details?.color ||
+    inferColorNameFromTint(body?.colorTint);
   const colorName =
     candidateColor && ALLOWED_COLORS.includes(candidateColor) ? candidateColor : undefined;
 
   const todayInfo = getTodayInfo();
 
+  const explicitlyUnscheduled = body?.scheduledStart === null;
+  let explicitScheduledDate: Date | null | undefined = undefined;
+  if (explicitlyUnscheduled) {
+    explicitScheduledDate = null;
+  } else if (body?.scheduledStart !== undefined) {
+    const parsed = new Date(body.scheduledStart);
+    if (!isNaN(parsed.getTime())) {
+      explicitScheduledDate = parsed;
+    }
+  }
+
   let candidateDate = body?.date || body?.details?.isoDate;
+  if (explicitScheduledDate instanceof Date) {
+    candidateDate = explicitScheduledDate.toISOString();
+  }
+
   let resolvedDay: string;
+
+  const parsedTimeFallback = (() => {
+    if (fixedData?.startingTime) return fixedData.startingTime;
+    if (typeof body?.time === 'string' && body.time.trim()) {
+      const { hours, minutes } = parseTimeTo24hComponents(body.time);
+      return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+    }
+    return '09:00';
+  })();
 
   if (candidateDate && typeof candidateDate === 'string' && candidateDate.trim()) {
     // The provided date is the ultimate source of truth
     const trimmed = candidateDate.trim();
     resolvedDay = getDayNameFromDateStr(trimmed);
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-      const startingTime = fixedData?.startingTime || '09:00';
-      candidateDate = `${trimmed}T${startingTime}:00.000Z`;
+      candidateDate = `${trimmed}T${parsedTimeFallback}:00.000Z`;
     } else {
       candidateDate = trimmed;
     }
   } else if (fixedData?.day && /^\d{4}-\d{2}-\d{2}$/.test(String(fixedData.day).trim())) {
     const cleanYmd = String(fixedData.day).trim();
     resolvedDay = getDayNameFromDateStr(cleanYmd);
-    const startingTime = fixedData.startingTime || '09:00';
-    candidateDate = `${cleanYmd}T${startingTime}:00.000Z`;
+    candidateDate = `${cleanYmd}T${parsedTimeFallback}:00.000Z`;
   } else {
     // Only fall back to day name if no date was provided
     resolvedDay =
@@ -347,32 +357,44 @@ export function normalizeTaskBody(body: Record<string, any>) {
         ? body.day
         : todayInfo.dayName;
     const ymd = getYmdForDayOfWeek(resolvedDay as any);
-    const startingTime = fixedData?.startingTime || '09:00';
-    candidateDate = `${ymd}T${startingTime}:00.000Z`;
+    candidateDate = `${ymd}T${parsedTimeFallback}:00.000Z`;
   }
 
-  const isoDate = sanitizeStringValue(String(candidateDate)).slice(0, 64);
+  const isoDate = explicitlyUnscheduled
+    ? body?.date
+      ? sanitizeStringValue(String(body.date)).slice(0, 64)
+      : undefined
+    : sanitizeStringValue(String(candidateDate)).slice(0, 64);
   const day = resolvedDay;
 
   const time =
     typeof body?.time === 'string' && body.time.trim()
       ? sanitizeStringValue(body.time.trim()).slice(0, 32)
+      : explicitScheduledDate instanceof Date
+      ? formatIsoTime(explicitScheduledDate.toISOString())
       : fixedData?.startingTime
       ? format24hTo12h(fixedData.startingTime)
-      : formatIsoTime(isoDate);
+      : isoDate
+      ? formatIsoTime(isoDate)
+      : '09:00 AM';
 
   const durationField = Array.isArray(sanitizedFields)
     ? sanitizedFields.find((f: any) => f.key === 'Duration (mins)')
     : undefined;
 
+  const durationMinutes =
+    typeof body?.durationMinutes === 'number' && Number.isFinite(body.durationMinutes)
+      ? Math.min(1440, Math.max(1, Math.round(body.durationMinutes)))
+      : fixedData?.durationMinutes
+      ? fixedData.durationMinutes
+      : durationField && Number.isFinite(Number(durationField.value))
+      ? Math.min(1440, Math.max(1, Math.round(Number(durationField.value))))
+      : parseDurationMinutesFromLegacy(body);
+
   const duration =
     typeof body?.duration === 'string' && body.duration.trim()
       ? sanitizeStringValue(body.duration.trim()).slice(0, 32)
-      : fixedData?.durationMinutes
-      ? `${fixedData.durationMinutes} min`
-      : durationField
-      ? `${durationField.value} min`
-      : '60 min';
+      : `${durationMinutes} min`;
 
   const firstCanvasSummary =
     Array.isArray(canvasFields) && canvasFields.length > 0
@@ -453,6 +475,69 @@ export function normalizeTaskBody(body: Record<string, any>) {
   if (colorName) safeDetails.color = colorName;
   if (isoDate) safeDetails.isoDate = isoDate;
 
+  // Additive Phase 1 fields: status <-> completed sync, scheduledStart, dueDate, priority, checklist, notes, projectId, categoryId, emoji
+  let status: 'todo' | 'in_progress' | 'done' = 'todo';
+  if (body?.status && ALLOWED_TASK_STATUSES.includes(body.status)) {
+    status = body.status;
+  } else if (body?.completed === true) {
+    status = 'done';
+  }
+  const completed = status === 'done';
+
+  const priority: 'low' | 'medium' | 'high' =
+    body?.priority && ALLOWED_TASK_PRIORITIES.includes(body.priority)
+      ? body.priority
+      : 'medium';
+
+  const dueDate =
+    typeof body?.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.dueDate.trim())
+      ? body.dueDate.trim()
+      : null;
+
+  const checklist = Array.isArray(body?.checklist)
+    ? sanitizeChecklistArray(body.checklist)
+    : Array.isArray(cleanGoals)
+    ? sanitizeChecklistArray(cleanGoals)
+    : [];
+
+  const notes =
+    typeof body?.notes === 'string'
+      ? sanitizeStringValue(body.notes).slice(0, MAX_TASK_NOTES_LENGTH)
+      : typeof safeDetails.notes === 'string'
+      ? sanitizeStringValue(safeDetails.notes).slice(0, MAX_TASK_NOTES_LENGTH)
+      : '';
+
+  let finalScheduledStart: string | null = null;
+  if (explicitlyUnscheduled) {
+    finalScheduledStart = null;
+  } else if (explicitScheduledDate instanceof Date) {
+    finalScheduledStart = explicitScheduledDate.toISOString();
+  } else if (isoDate) {
+    const parsedIso = new Date(isoDate);
+    if (!isNaN(parsedIso.getTime())) {
+      finalScheduledStart = parsedIso.toISOString();
+    } else {
+      const { hours, minutes } = { hours: 9, minutes: 0 };
+      const ymd = getYmdForDayOfWeek(day as any);
+      finalScheduledStart = new Date(
+        `${ymd}T${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:00.000Z`
+      ).toISOString();
+    }
+  }
+
+  const projectId =
+    typeof body?.projectId === 'string' && body.projectId.trim()
+      ? sanitizeStringValue(body.projectId.trim()).slice(0, 100)
+      : null;
+
+  const categoryId =
+    typeof body?.categoryId === 'string' && body.categoryId.trim()
+      ? sanitizeStringValue(body.categoryId.trim()).slice(0, 100)
+      : null;
+
+  const emoji =
+    typeof body?.emoji === 'string' ? sanitizeStringValue(body.emoji.trim()).slice(0, 16) : '';
+
   // Notice: We NEVER spread `...body` here. Only whitelisted schema fields are returned!
   return {
     title: rawTitle || 'Untitled Task',
@@ -472,8 +557,19 @@ export function normalizeTaskBody(body: Record<string, any>) {
     duration,
     colorTint,
     subtitle,
-    completed: Boolean(body?.completed),
+    completed,
     details: safeDetails,
+    // Additive Phase 1 fields
+    scheduledStart: finalScheduledStart,
+    durationMinutes,
+    dueDate,
+    status,
+    priority,
+    checklist,
+    notes,
+    projectId,
+    categoryId,
+    emoji,
   };
 }
 
@@ -833,49 +929,293 @@ SECURITY & SYSTEM CONSTRAINTS:
   }
 );
 
-/**
- * GET /api/tasks
- * Returns ONLY tasks belonging to the authenticated user (req.userId).
- */
-router.get('/', async (req: AuthRequest, res: Response, next: NextFunction) => {
-  const userId = req.userId!;
+async function validateTaskAdditiveInputs(
+  userId: string,
+  body: Record<string, any>
+): Promise<{
+  error?: string;
+  code?: string;
+  statusCode?: number;
+  resolvedCategoryKind?: 'training' | 'studying' | 'other';
+}> {
+  if (body?.notes !== undefined) {
+    if (typeof body.notes !== 'string') {
+      return { statusCode: 400, error: 'notes must be a string' };
+    }
+    if (body.notes.length > MAX_TASK_NOTES_LENGTH) {
+      return {
+        statusCode: 400,
+        error: `Notes exceed maximum allowed length of ${MAX_TASK_NOTES_LENGTH} characters`,
+        code: 'NOTES_TOO_LONG',
+      };
+    }
+  }
+
+  if (body?.status !== undefined && !ALLOWED_TASK_STATUSES.includes(body.status)) {
+    return { statusCode: 400, error: 'Invalid status. Must be todo, in_progress, or done' };
+  }
+
+  if (body?.priority !== undefined && !ALLOWED_TASK_PRIORITIES.includes(body.priority)) {
+    return { statusCode: 400, error: 'Invalid priority. Must be low, medium, or high' };
+  }
+
+  if (body?.dueDate !== undefined && body.dueDate !== null && body.dueDate !== '') {
+    if (typeof body.dueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.dueDate.trim())) {
+      return { statusCode: 400, error: 'dueDate must be YYYY-MM-DD or null' };
+    }
+  }
+
+  if (
+    body?.scheduledStart !== undefined &&
+    body.scheduledStart !== null &&
+    isNaN(new Date(body.scheduledStart).getTime())
+  ) {
+    return { statusCode: 400, error: 'scheduledStart must be a valid ISO date or null' };
+  }
+
+  if (body?.checklist !== undefined && !Array.isArray(body.checklist)) {
+    return { statusCode: 400, error: 'checklist must be an array' };
+  }
+
+  if (body?.projectId !== undefined && body.projectId !== null && body.projectId !== '') {
+    const projectCheck = await getProjectByIdForUser(userId, String(body.projectId));
+    if (projectCheck.forbidden) {
+      return {
+        statusCode: 403,
+        error: 'Forbidden: Cannot link task to a project belonging to another user (BOLA protection)',
+        code: 'BOLA_FORBIDDEN',
+      };
+    }
+    if (!projectCheck.project) {
+      return { statusCode: 404, error: 'Project not found' };
+    }
+  }
+
+  if (body?.categoryId !== undefined && body.categoryId !== null && body.categoryId !== '') {
+    const catCheck = await getCategoryByIdForUser(userId, String(body.categoryId));
+    if (catCheck.forbidden) {
+      return {
+        statusCode: 403,
+        error: 'Forbidden: Cannot link task to a category belonging to another user (BOLA protection)',
+        code: 'BOLA_FORBIDDEN',
+      };
+    }
+    if (!catCheck.category) {
+      return { statusCode: 404, error: 'Category not found' };
+    }
+    return { resolvedCategoryKind: catCheck.category.kind };
+  }
+
+  return {};
+}
+
+async function getNormalizedUserTasks(userId: string) {
+  const userCategories = await ensureDefaultCategoriesForUser(userId);
 
   if (mongoose.connection.readyState === 1) {
-    try {
-      let tasks = await Task.find({ userId });
-      for (const t of tasks) {
-        if (t.day && t.date) {
-          const derivedDay = getDayNameFromDateStr(t.date);
-          if (derivedDay && derivedDay !== t.day) {
-            t.day = derivedDay;
-            await Task.updateOne({ _id: t._id }, { $set: { day: derivedDay } });
-          }
+    let tasks = await Task.find({ userId });
+    if (tasks.length === 0 && initialTasks.length > 0 && userId === 'demo-athlete-1') {
+      const seedData = initialTasks.map((t) => {
+        const { id: _id, ...rest } = t;
+        const normalized = normalizeTaskBody(rest);
+        const catMatch =
+          userCategories.find(
+            (c) => c.kind === (normalized.category === 'TRAINING' ? 'training' : normalized.category === 'STUDYING' ? 'studying' : 'other')
+          ) || userCategories[0];
+        return {
+          ...normalized,
+          categoryId: catMatch ? catMatch.id : null,
+          userId,
+        };
+      });
+      const created = await Task.insertMany(seedData);
+      tasks = created as any;
+    }
+
+    for (const t of tasks) {
+      const rawObj = t.toObject();
+      const migrationPatch = buildIdempotentMigrationPatch(rawObj, userCategories);
+      const setUpdate: Record<string, any> = migrationPatch ? { ...migrationPatch } : {};
+
+      if (t.day && t.date) {
+        const derivedDay = getDayNameFromDateStr(t.date);
+        if (derivedDay && derivedDay !== t.day) {
+          t.day = derivedDay;
+          setUpdate.day = derivedDay;
         }
       }
-      if (tasks.length === 0 && initialTasks.length > 0 && userId === 'demo-athlete-1') {
-        const seedData = initialTasks.map((t) => {
-          const { id: _id, ...rest } = t;
-          return { ...normalizeTaskBody(rest), userId };
-        });
-        const created = await Task.insertMany(seedData);
-        tasks = created as any;
+
+      if (Object.keys(setUpdate).length > 0) {
+        await Task.updateOne({ _id: t._id }, { $set: setUpdate });
+        Object.assign(t, setUpdate);
       }
-      res.json(tasks.map((t) => ({ ...t.toObject(), id: t._id.toString() })));
-    } catch (e) {
-      next(e);
     }
-  } else {
-    let userTasks = fallbackTasks.filter((t) => t.userId === userId);
-    if (userTasks.length === 0 && initialTasks.length > 0 && userId === 'demo-athlete-1') {
-      const seeded: FallbackTask[] = initialTasks.map((t) => ({
-        ...normalizeTaskBody(t),
+
+    return {
+      userCategories,
+      tasks: tasks.map((t) => normalizeTaskForResponse(t, userCategories)),
+    };
+  }
+
+  let userTasks = fallbackTasks.filter((t) => t.userId === userId);
+  if (userTasks.length === 0 && initialTasks.length > 0 && userId === 'demo-athlete-1') {
+    const seeded: FallbackTask[] = initialTasks.map((t) => {
+      const normalized = normalizeTaskBody(t);
+      return {
+        ...normalized,
+        scheduledStart: normalized.scheduledStart,
         id: `task-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         userId,
-      }));
-      fallbackTasks.push(...seeded);
-      userTasks = seeded;
+      };
+    });
+    fallbackTasks.push(...seeded);
+    userTasks = seeded;
+  }
+
+  for (const t of userTasks) {
+    const migrationPatch = buildIdempotentMigrationPatch(t, userCategories);
+    if (migrationPatch) {
+      Object.assign(t, migrationPatch);
     }
-    res.json(userTasks);
+  }
+
+  return {
+    userCategories,
+    tasks: userTasks.map((t) => normalizeTaskForResponse(t, userCategories)),
+  };
+}
+
+/**
+ * GET /api/tasks/stats
+ * Returns real scheduled blocks and hours scheduled for a given week from the new scheduling fields.
+ */
+router.get('/stats', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const rawFrom = req.query?.from;
+    const rawTo = req.query?.to;
+    const rawWeekOffset = req.query?.weekOffset;
+
+    if (
+      (rawFrom !== undefined && typeof rawFrom !== 'string') ||
+      (rawTo !== undefined && typeof rawTo !== 'string') ||
+      (rawWeekOffset !== undefined && typeof rawWeekOffset !== 'string')
+    ) {
+      return res.status(400).json({ error: 'Invalid query parameter type' });
+    }
+
+    const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+    let fromYmd: string | undefined;
+    let toYmd: string | undefined;
+
+    if (typeof rawFrom === 'string' && typeof rawTo === 'string') {
+      if (!YMD_RE.test(rawFrom.trim()) || !YMD_RE.test(rawTo.trim())) {
+        return res.status(400).json({ error: 'from and to must be YYYY-MM-DD' });
+      }
+      fromYmd = rawFrom.trim();
+      toYmd = rawTo.trim();
+    } else if (typeof rawWeekOffset === 'string') {
+      const offset = parseInt(rawWeekOffset, 10);
+      if (isNaN(offset) || offset < -520 || offset > 520) {
+        return res.status(400).json({ error: 'weekOffset must be a valid integer' });
+      }
+      const weekDays = getWeekDays(offset);
+      fromYmd = weekDays[0].dateStr;
+      toYmd = weekDays[6].dateStr;
+    }
+
+    const { tasks } = await getNormalizedUserTasks(req.userId!);
+    const stats = computeWeekScheduleStats(tasks, fromYmd, toYmd);
+    res.json(stats);
+  } catch (e) {
+    next(e);
+  }
+});
+
+/**
+ * GET /api/tasks
+ * Returns ONLY tasks belonging to the authenticated user (req.userId),
+ * normalized with additive scheduling/project/category fields and supporting filters.
+ */
+router.get('/', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { projectId, from, to, scheduled, status, categoryId } = req.query || {};
+    for (const [key, val] of Object.entries({ projectId, from, to, scheduled, status, categoryId })) {
+      if (val !== undefined && typeof val !== 'string') {
+        return res.status(400).json({
+          error: `Invalid query parameter "${key}"`,
+          code: 'QUERY_SECURITY_VIOLATION',
+        });
+      }
+    }
+
+    if (status !== undefined && !ALLOWED_TASK_STATUSES.includes(String(status))) {
+      return res.status(400).json({ error: 'Invalid status filter' });
+    }
+    if (scheduled !== undefined && scheduled !== 'true' && scheduled !== 'false') {
+      return res.status(400).json({ error: 'scheduled filter must be "true" or "false"' });
+    }
+
+    let fromMs: number | null = null;
+    if (typeof from === 'string' && from.trim()) {
+      const trimmed = from.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+        ? new Date(`${trimmed}T00:00:00.000Z`)
+        : new Date(trimmed);
+      if (isNaN(d.getTime())) {
+        return res.status(400).json({ error: 'Invalid from date filter' });
+      }
+      fromMs = d.getTime();
+    }
+
+    let toMs: number | null = null;
+    if (typeof to === 'string' && to.trim()) {
+      const trimmed = to.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+        ? new Date(`${trimmed}T23:59:59.999Z`)
+        : new Date(trimmed);
+      if (isNaN(d.getTime())) {
+        return res.status(400).json({ error: 'Invalid to date filter' });
+      }
+      toMs = d.getTime();
+    }
+
+    const { tasks } = await getNormalizedUserTasks(req.userId!);
+
+    const filtered = tasks.filter((task) => {
+      if (typeof projectId === 'string' && projectId.trim()) {
+        const target = projectId.trim();
+        if (target === 'null' || target === 'none') {
+          if (task.projectId !== null) return false;
+        } else if (task.projectId !== target) {
+          return false;
+        }
+      }
+
+      if (typeof categoryId === 'string' && categoryId.trim()) {
+        if (task.categoryId !== categoryId.trim()) return false;
+      }
+
+      if (typeof status === 'string' && status.trim()) {
+        if (task.status !== status.trim()) return false;
+      }
+
+      if (scheduled === 'true' && !task.scheduledStart) return false;
+      if (scheduled === 'false' && task.scheduledStart !== null) return false;
+
+      if (fromMs !== null || toMs !== null) {
+        if (!task.scheduledStart) return false;
+        const tMs = new Date(task.scheduledStart).getTime();
+        if (isNaN(tMs)) return false;
+        if (fromMs !== null && tMs < fromMs) return false;
+        if (toMs !== null && tMs > toMs) return false;
+      }
+
+      return true;
+    });
+
+    res.json(filtered);
+  } catch (e) {
+    next(e);
   }
 });
 
@@ -903,7 +1243,13 @@ router.get('/:id', async (req: AuthRequest, res: Response, next: NextFunction) =
           code: 'BOLA_FORBIDDEN',
         });
       }
-      return res.json({ ...task.toObject(), id: task._id.toString() });
+      const userCategories = await ensureDefaultCategoriesForUser(userId);
+      const migrationPatch = buildIdempotentMigrationPatch(task.toObject(), userCategories);
+      if (migrationPatch) {
+        await Task.updateOne({ _id: task._id }, { $set: migrationPatch });
+        Object.assign(task, migrationPatch);
+      }
+      return res.json(normalizeTaskForResponse(task, userCategories));
     } catch (e) {
       next(e);
     }
@@ -918,7 +1264,12 @@ router.get('/:id', async (req: AuthRequest, res: Response, next: NextFunction) =
         code: 'BOLA_FORBIDDEN',
       });
     }
-    return res.json(task);
+    const userCategories = await ensureDefaultCategoriesForUser(userId);
+    const migrationPatch = buildIdempotentMigrationPatch(task, userCategories);
+    if (migrationPatch) {
+      Object.assign(task, migrationPatch);
+    }
+    return res.json(normalizeTaskForResponse(task, userCategories));
   }
 });
 
@@ -927,11 +1278,40 @@ router.get('/:id', async (req: AuthRequest, res: Response, next: NextFunction) =
  * Creates a task strictly bound to `req.userId` with whitelisted schema properties.
  */
 router.post('/', async (req: AuthRequest, res: Response, next: NextFunction) => {
-  const userId = req.userId!;
-  const normalized = normalizeTaskBody(req.body || {});
+  try {
+    const userId = req.userId!;
+    const rawBody = req.body || {};
 
-  if (mongoose.connection.readyState === 1) {
-    try {
+    const validation = await validateTaskAdditiveInputs(userId, rawBody);
+    if (validation.error) {
+      return res.status(validation.statusCode || 400).json({
+        error: validation.error,
+        ...(validation.code ? { code: validation.code } : {}),
+      });
+    }
+
+    const userCategories = await ensureDefaultCategoriesForUser(userId);
+    const preparedBody = { ...rawBody };
+    if (!preparedBody.category && validation.resolvedCategoryKind) {
+      preparedBody.category = mapKindToLegacyCategory(validation.resolvedCategoryKind);
+    }
+
+    const normalized = normalizeTaskBody(preparedBody);
+    if (!normalized.categoryId) {
+      const defaultCat =
+        userCategories.find(
+          (c) =>
+            c.kind ===
+            (normalized.category === 'TRAINING'
+              ? 'training'
+              : normalized.category === 'STUDYING'
+              ? 'studying'
+              : 'other')
+        ) || userCategories[0];
+      normalized.categoryId = defaultCat ? defaultCat.id : null;
+    }
+
+    if (mongoose.connection.readyState === 1) {
       if (!normalized.title || !normalized.category || !normalized.day) {
         res.status(400);
         return next(new Error('Title, category, and day are required'));
@@ -939,22 +1319,23 @@ router.post('/', async (req: AuthRequest, res: Response, next: NextFunction) => 
 
       const newTask = new Task({
         ...normalized,
+        scheduledStart: normalized.scheduledStart ? new Date(normalized.scheduledStart) : null,
         userId,
       });
       await newTask.save();
 
-      res.status(201).json({ ...newTask.toObject(), id: newTask._id.toString() });
-    } catch (e) {
-      next(e);
+      return res.status(201).json(normalizeTaskForResponse(newTask, userCategories));
+    } else {
+      const newTask: FallbackTask = {
+        ...normalized,
+        id: `task-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        userId,
+      };
+      fallbackTasks.push(newTask);
+      return res.status(201).json(normalizeTaskForResponse(newTask, userCategories));
     }
-  } else {
-    const newTask: FallbackTask = {
-      ...normalized,
-      id: `task-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      userId,
-    };
-    fallbackTasks.push(newTask);
-    res.status(201).json(newTask);
+  } catch (e) {
+    next(e);
   }
 });
 
@@ -963,11 +1344,22 @@ router.post('/', async (req: AuthRequest, res: Response, next: NextFunction) => 
  * Enforces strict BOLA/IDOR ownership verification AND Mass Assignment protection.
  */
 router.put('/:id', async (req: AuthRequest, res: Response, next: NextFunction) => {
-  const userId = req.userId!;
-  const taskId = String(req.params.id);
+  try {
+    const userId = req.userId!;
+    const taskId = String(req.params.id);
+    const rawBody = req.body || {};
 
-  if (mongoose.connection.readyState === 1) {
-    try {
+    const validation = await validateTaskAdditiveInputs(userId, rawBody);
+    if (validation.error) {
+      return res.status(validation.statusCode || 400).json({
+        error: validation.error,
+        ...(validation.code ? { code: validation.code } : {}),
+      });
+    }
+
+    const userCategories = await ensureDefaultCategoriesForUser(userId);
+
+    if (mongoose.connection.readyState === 1) {
       if (!mongoose.Types.ObjectId.isValid(taskId)) {
         return res.status(404).json({ error: 'Task not found' });
       }
@@ -982,15 +1374,38 @@ router.put('/:id', async (req: AuthRequest, res: Response, next: NextFunction) =
         });
       }
 
-      const mergedInput = {
-        ...existing.toObject(),
-        ...(req.body || {}),
+      const existingObj = existing.toObject();
+      const mergedInput: Record<string, any> = {
+        ...existingObj,
+        ...rawBody,
       };
+
+      // Preserve status <-> completed sync when only one side is updated
+      if (rawBody.status !== undefined && rawBody.completed === undefined) {
+        mergedInput.completed = rawBody.status === 'done';
+      } else if (rawBody.completed !== undefined && rawBody.status === undefined) {
+        mergedInput.status = rawBody.completed
+          ? 'done'
+          : existingObj.status === 'in_progress'
+          ? 'in_progress'
+          : 'todo';
+      }
+
+      if (validation.resolvedCategoryKind && rawBody.category === undefined) {
+        mergedInput.category = mapKindToLegacyCategory(validation.resolvedCategoryKind);
+      }
+
       const cleanUpdate = normalizeTaskBody(mergedInput);
 
       const updatedTask = await Task.findOneAndUpdate(
         { _id: taskId, userId },
-        { $set: { ...cleanUpdate, userId } },
+        {
+          $set: {
+            ...cleanUpdate,
+            scheduledStart: cleanUpdate.scheduledStart ? new Date(cleanUpdate.scheduledStart) : null,
+            userId,
+          },
+        },
         { new: true, runValidators: true }
       );
 
@@ -998,35 +1413,51 @@ router.put('/:id', async (req: AuthRequest, res: Response, next: NextFunction) =
         return res.status(404).json({ error: 'Task not found' });
       }
 
-      return res.json({ ...updatedTask.toObject(), id: updatedTask._id.toString() });
-    } catch (e) {
-      next(e);
-    }
-  } else {
-    const index = fallbackTasks.findIndex((t) => t.id === taskId);
-    if (index === -1) {
-      return res.status(404).json({ error: 'Task not found' });
-    }
-    if (fallbackTasks[index].userId !== userId) {
-      return res.status(403).json({
-        error: 'Forbidden: Cannot modify a task belonging to another user (BOLA protection)',
-        code: 'BOLA_FORBIDDEN',
-      });
-    }
+      return res.json(normalizeTaskForResponse(updatedTask, userCategories));
+    } else {
+      const index = fallbackTasks.findIndex((t) => t.id === taskId);
+      if (index === -1) {
+        return res.status(404).json({ error: 'Task not found' });
+      }
+      if (fallbackTasks[index].userId !== userId) {
+        return res.status(403).json({
+          error: 'Forbidden: Cannot modify a task belonging to another user (BOLA protection)',
+          code: 'BOLA_FORBIDDEN',
+        });
+      }
 
-    const mergedInput = {
-      ...fallbackTasks[index],
-      ...(req.body || {}),
-    };
-    const cleanUpdate = normalizeTaskBody(mergedInput);
+      const existingObj = fallbackTasks[index];
+      const mergedInput: Record<string, any> = {
+        ...existingObj,
+        ...rawBody,
+      };
 
-    // Strictly preserve original id and userId
-    fallbackTasks[index] = {
-      ...cleanUpdate,
-      id: fallbackTasks[index].id,
-      userId: fallbackTasks[index].userId,
-    };
-    return res.json(fallbackTasks[index]);
+      if (rawBody.status !== undefined && rawBody.completed === undefined) {
+        mergedInput.completed = rawBody.status === 'done';
+      } else if (rawBody.completed !== undefined && rawBody.status === undefined) {
+        mergedInput.status = rawBody.completed
+          ? 'done'
+          : existingObj.status === 'in_progress'
+          ? 'in_progress'
+          : 'todo';
+      }
+
+      if (validation.resolvedCategoryKind && rawBody.category === undefined) {
+        mergedInput.category = mapKindToLegacyCategory(validation.resolvedCategoryKind);
+      }
+
+      const cleanUpdate = normalizeTaskBody(mergedInput);
+
+      // Strictly preserve original id and userId
+      fallbackTasks[index] = {
+        ...cleanUpdate,
+        id: fallbackTasks[index].id,
+        userId: fallbackTasks[index].userId,
+      };
+      return res.json(normalizeTaskForResponse(fallbackTasks[index], userCategories));
+    }
+  } catch (e) {
+    next(e);
   }
 });
 

@@ -120,8 +120,80 @@ export interface TaskDetails {
   [key: string]: any;
 }
 
+export type TaskStatus = 'todo' | 'in_progress' | 'done';
+export type TaskPriority = 'low' | 'medium' | 'high';
+export type CategoryKind = 'training' | 'studying' | 'other';
+export type ProjectStatus = 'active' | 'paused' | 'completed' | 'archived';
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
+export interface Category {
+  id: string;
+  userId?: string;
+  name: string;
+  color: AllowedColorName;
+  icon: string;
+  kind: CategoryKind;
+  order: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProjectNote {
+  id: string;
+  text: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Project {
+  id: string;
+  userId?: string;
+  title: string;
+  description: string;
+  categoryId: string | null;
+  color: AllowedColorName;
+  icon: string;
+  status: ProjectStatus;
+  startDate: string | null;
+  deadline: string | null;
+  parentId: string | null;
+  order: number;
+  notes: ProjectNote[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProjectTreeNode extends Project {
+  children: ProjectTreeNode[];
+}
+
+export interface ProjectRollup {
+  projectId: string;
+  totalTasks: number;
+  doneTasks: number;
+  inProgressTasks: number;
+  todoTasks: number;
+  progress: number;
+  descendantCount: number;
+  nextDeadline: string | null;
+}
+
+export interface WeekStatsSummary {
+  weekStart: string;
+  weekEnd: string;
+  blocks: number;
+  hoursScheduled: number;
+  minutesScheduled: number;
+}
+
 export interface Task {
   id: string;
+  userId?: string;
   title: string;
   taskName?: string;
   category: TaskCategory;
@@ -139,5 +211,15 @@ export interface Task {
   exercises?: ExerciseItem[];
   goals?: GoalItem[];
   details?: TaskDetails; // Specific details based on category
+  // Additive Phase 1 scheduling & organizational fields
+  scheduledStart?: string | null;
+  durationMinutes?: number;
+  dueDate?: string | null;
+  status?: TaskStatus;
+  priority?: TaskPriority;
+  checklist?: ChecklistItem[];
+  notes?: string;
+  projectId?: string | null;
+  categoryId?: string | null;
+  emoji?: string;
 }
-

@@ -1,10 +1,26 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ViewState, ModalState, Task, DayOfWeek } from './types';
-import { getTodayInfo, getYmdForDayOfWeek, getYmdForDayInSameWeek, getDayNameFromDateStr, extractExercises } from './utils/dateUtils';
-import { authenticatedFetch, ensureAuthToken } from './utils/api';
+import {
+  ViewState,
+  ModalState,
+  Task,
+  DayOfWeek,
+  Category,
+  Project,
+} from './types';
+import {
+  getTodayInfo,
+  getYmdForDayOfWeek,
+  getYmdForDayInSameWeek,
+  getDayNameFromDateStr,
+  extractExercises,
+} from './utils/dateUtils';
+import { authenticatedFetch } from './utils/api';
 import { Header } from './components/layout/Header';
 import { LoginView } from './components/views/LoginView';
-import { DashboardView } from './components/views/DashboardView';
+import {
+  DashboardView,
+  DashboardViewMode,
+} from './components/views/DashboardView';
 import { ModalContainer } from './components/modals/ModalContainer';
 import { TrainingForm } from './components/modals/TrainingForm';
 import { StudyForm } from './components/modals/StudyForm';
@@ -15,11 +31,51 @@ import { OtherDetails } from './components/modals/OtherDetails';
 import { NewTaskModal } from './components/modals/NewTaskModal.jsx';
 import { TaskChooserModal } from './components/modals/TaskChooserModal';
 import { WklyTransition, ServerSyncInfo } from './components/layout/WklyTransition';
+import {
+  CreateCategoryPayload,
+  QuickAddTaskPayload,
+} from './components/tasks/TasksPanel';
+import { buildScheduledStartIso } from './utils/timelineUtils';
 
 interface HistoryCommand {
   label: string;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
+}
+
+function getCurrentUserIdFromToken(): string {
+  try {
+    const token = localStorage.getItem('token');
+    if (!token) return 'demo-athlete-1';
+    const parts = token.split('.');
+    if (parts.length < 2) return 'demo-athlete-1';
+    const payloadJson = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
+    const payload = JSON.parse(payloadJson);
+    return String(payload?.userId || payload?.id || payload?.sub || 'demo-athlete-1');
+  } catch {
+    return 'demo-athlete-1';
+  }
+}
+
+function loadViewModeForUser(userId: string): DashboardViewMode {
+  try {
+    const saved = localStorage.getItem(`wkly_view_mode_${userId}`);
+    return saved === 'timeline' ? 'timeline' : 'cards';
+  } catch {
+    return 'cards';
+  }
+}
+
+function parseTimeStringToMinutes(timeStr?: string): number | null {
+  if (!timeStr) return null;
+  const match = timeStr.trim().match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!match) return null;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10) || 0;
+  const period = match[3] ? match[3].toUpperCase() : null;
+  if (period === 'PM' && hours < 12) hours += 12;
+  if (period === 'AM' && hours === 12) hours = 0;
+  return Math.min(23, Math.max(0, hours)) * 60 + Math.min(59, Math.max(0, minutes));
 }
 
 export default function App() {
@@ -32,7 +88,14 @@ export default function App() {
   const [activeTask, setActiveTask] = useState<Task | null>(null);
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(() => getTodayInfo().dayName);
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayInfo().dateStr);
+  const [selectedTime, setSelectedTime] = useState<string | undefined>(undefined);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeUserId, setActiveUserId] = useState<string>(() => getCurrentUserIdFromToken());
+  const [viewMode, setViewMode] = useState<DashboardViewMode>(() =>
+    loadViewModeForUser(getCurrentUserIdFromToken())
+  );
   const [isLoading, setIsLoading] = useState(false);
   const [serverSync, setServerSync] = useState<ServerSyncInfo>({
     stage: 'connecting',
@@ -77,27 +140,47 @@ export default function App() {
 
   useEffect(() => {
     if (currentView === 'dashboard') {
-      fetchTasks();
+      fetchDashboardData();
     }
   }, [currentView]);
 
-  const fetchTasks = async () => {
+  const fetchDashboardData = async () => {
     setIsLoading(true);
     const startTime = performance.now();
     setServerSync((prev) => ({ ...prev, stage: 'fetching' }));
     try {
-      const res = await authenticatedFetch('/api/tasks');
+      const [tasksRes, catsRes, projectsRes, meRes] = await Promise.all([
+        authenticatedFetch('/api/tasks'),
+        authenticatedFetch('/api/categories'),
+        authenticatedFetch('/api/projects'),
+        authenticatedFetch('/api/users/me'),
+      ]);
 
-      if (!res.ok) {
-        throw new Error(`Failed to fetch tasks: ${res.status}`);
+      if (!tasksRes.ok) {
+        throw new Error(`Failed to fetch tasks: ${tasksRes.status}`);
       }
 
-      const data = await res.json();
+      const [tasksData, catsData, projectsData, meData] = await Promise.all([
+        tasksRes.json(),
+        catsRes.ok ? catsRes.json() : Promise.resolve([]),
+        projectsRes.ok ? projectsRes.json() : Promise.resolve([]),
+        meRes.ok ? meRes.json() : Promise.resolve(null),
+      ]);
+
+      const resolvedUserId =
+        String(meData?.user?.id || meData?.user?._id || '') || getCurrentUserIdFromToken();
+      if (resolvedUserId && resolvedUserId !== activeUserId) {
+        setActiveUserId(resolvedUserId);
+        setViewMode(loadViewModeForUser(resolvedUserId));
+      }
+
       const elapsed = Math.round(performance.now() - startTime);
-      setTasks(data);
+      setTasks(Array.isArray(tasksData) ? tasksData : []);
+      setCategories(Array.isArray(catsData) ? catsData : []);
+      setProjects(Array.isArray(projectsData) ? projectsData : []);
       setServerSync({
         stage: 'ready',
-        taskCount: data.length,
+        taskCount: Array.isArray(tasksData) ? tasksData.length : 0,
         durationMs: elapsed,
       });
     } catch (err) {
@@ -113,6 +196,18 @@ export default function App() {
       setIsTransitioning(false);
     }
   };
+
+  const handleViewModeChange = useCallback(
+    (nextMode: DashboardViewMode) => {
+      setViewMode(nextMode);
+      try {
+        localStorage.setItem(`wkly_view_mode_${activeUserId}`, nextMode);
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [activeUserId]
+  );
 
   const pushHistory = useCallback((cmd: HistoryCommand) => {
     setUndoStack((prev) => [...prev, cmd]);
@@ -150,7 +245,6 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (currentView !== 'dashboard') return;
 
-      // Avoid hijacking native text undo while typing inside an input/textarea
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -186,6 +280,9 @@ export default function App() {
       taskCount: 0,
       durationMs: 0,
     });
+    const uid = getCurrentUserIdFromToken();
+    setActiveUserId(uid);
+    setViewMode(loadViewModeForUser(uid));
     setCurrentView('dashboard');
   };
 
@@ -196,6 +293,8 @@ export default function App() {
     setActiveModal(null);
     setActiveTask(null);
     setTasks([]);
+    setCategories([]);
+    setProjects([]);
     setUndoStack([]);
     setRedoStack([]);
   };
@@ -203,23 +302,45 @@ export default function App() {
   // Handles both creating a new task or updating an existing one in the database
   const handleSaveTask = async (taskData: Omit<Task, 'id'>) => {
     try {
+      const preparedTaskData: Omit<Task, 'id'> = { ...taskData };
+
+      // Ensure scheduledStart matches date + time when created/edited via TrainingForm/StudyForm/OtherForm
+      if (
+        preparedTaskData.scheduledStart === undefined &&
+        !preparedTaskData.fixedData &&
+        preparedTaskData.date &&
+        preparedTaskData.time
+      ) {
+        const mins = parseTimeStringToMinutes(preparedTaskData.time);
+        const ymd = String(preparedTaskData.date).slice(0, 10);
+        if (mins !== null && /^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+          const iso = buildScheduledStartIso(ymd, mins);
+          preparedTaskData.scheduledStart = iso;
+          preparedTaskData.date = iso;
+        }
+      }
+
       if (activeTask && activeTask.id) {
         const taskId = activeTask.id;
         const previousSnapshot: Task = JSON.parse(JSON.stringify(activeTask));
 
-        // UPDATE existing task
+        // Preserve unscheduled status if editing an unscheduled task unless explicitly rescheduled
+        if (previousSnapshot.scheduledStart === null && taskData.scheduledStart === undefined) {
+          preparedTaskData.scheduledStart = null;
+        }
+
         const res = await authenticatedFetch(`/api/tasks/${taskId}`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(taskData),
+          body: JSON.stringify(preparedTaskData),
         });
         const updatedTask: Task = await res.json();
         setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...updatedTask } : t)));
 
         pushHistory({
-          label: `Edited "${taskData.title}"`,
+          label: `Edited "${preparedTaskData.title}"`,
           undo: async () => {
             const { id: _id, ...restoreData } = previousSnapshot;
             const r = await authenticatedFetch(`/api/tasks/${taskId}`, {
@@ -238,28 +359,27 @@ export default function App() {
               headers: {
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify(taskData),
+              body: JSON.stringify(preparedTaskData),
             });
             const reapplied = await r.json();
             setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...reapplied } : t)));
           },
         });
-        showToast(`Updated "${taskData.title}" (Ctrl+Z to Undo)`);
+        showToast(`Updated "${preparedTaskData.title}" (Ctrl+Z to Undo)`);
       } else {
-        // CREATE new task
         const res = await authenticatedFetch('/api/tasks', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(taskData),
+          body: JSON.stringify(preparedTaskData),
         });
         const savedTask: Task = await res.json();
         let currentCreatedId = savedTask.id;
         setTasks((prev) => [...prev, savedTask]);
 
         pushHistory({
-          label: `Added "${taskData.title}"`,
+          label: `Added "${preparedTaskData.title}"`,
           undo: async () => {
             await authenticatedFetch(`/api/tasks/${currentCreatedId}`, {
               method: 'DELETE',
@@ -272,76 +392,242 @@ export default function App() {
               headers: {
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify(taskData),
+              body: JSON.stringify(preparedTaskData),
             });
             const recreated: Task = await r.json();
             currentCreatedId = recreated.id;
             setTasks((prev) => [...prev, recreated]);
           },
         });
-        showToast(`Scheduled "${taskData.title}" (Ctrl+Z to Undo)`);
+        showToast(`Scheduled "${preparedTaskData.title}" (Ctrl+Z to Undo)`);
       }
       setActiveModal(null);
       setActiveTask(null);
+      setSelectedTime(undefined);
     } catch (err) {
       console.error('Failed to save task:', err);
     }
+  };
+
+  const handleQuickAddUnscheduledTask = async (payload: QuickAddTaskPayload) => {
+    try {
+      const today = getTodayInfo();
+      const bodyPayload: Omit<Task, 'id'> = {
+        title: payload.title,
+        category: payload.category,
+        categoryId: payload.categoryId,
+        color: payload.color,
+        colorTint: payload.colorTint || 'bg-[#FEF08A]',
+        emoji: payload.emoji || '',
+        projectId: payload.projectId,
+        scheduledStart: null,
+        day: today.dayName,
+        time: '09:00 AM',
+        duration: '60 min',
+        durationMinutes: 60,
+        subtitle: '',
+      };
+
+      const res = await authenticatedFetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      });
+      if (!res.ok) throw new Error(`Failed to quick-add task: ${res.status}`);
+      const savedTask: Task = await res.json();
+      let currentCreatedId = savedTask.id;
+      setTasks((prev) => [...prev, savedTask]);
+
+      pushHistory({
+        label: `Created "${savedTask.title}"`,
+        undo: async () => {
+          await authenticatedFetch(`/api/tasks/${currentCreatedId}`, { method: 'DELETE' });
+          setTasks((prev) => prev.filter((t) => t.id !== currentCreatedId));
+        },
+        redo: async () => {
+          const r = await authenticatedFetch('/api/tasks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(bodyPayload),
+          });
+          const recreated: Task = await r.json();
+          currentCreatedId = recreated.id;
+          setTasks((prev) => [...prev, recreated]);
+        },
+      });
+      showToast(`Added "${savedTask.title}" to Tasks (Ctrl+Z to Undo)`);
+    } catch (err) {
+      console.error('Failed to quick-add task:', err);
+    }
+  };
+
+  const handleScheduleOrMoveTask = async (
+    taskId: string,
+    patch: Partial<Task>,
+    historyLabel: string
+  ) => {
+    const existing = tasks.find((t) => t.id === taskId);
+    if (!existing) return;
+
+    const previousSnapshot: Task = JSON.parse(JSON.stringify(existing));
+
+    // Optimistic update
+    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...patch } : t)));
+    if (activeTask && activeTask.id === taskId) {
+      setActiveTask((prev) => (prev ? { ...prev, ...patch } : null));
+    }
+
+    try {
+      const res = await authenticatedFetch(`/api/tasks/${taskId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error(`Failed to update task schedule: ${res.status}`);
+      const updated: Task = await res.json();
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...updated } : t)));
+
+      pushHistory({
+        label: historyLabel,
+        undo: async () => {
+          const restorePayload: Partial<Task> = {
+            scheduledStart: previousSnapshot.scheduledStart ?? null,
+            durationMinutes: previousSnapshot.durationMinutes,
+            duration: previousSnapshot.duration,
+            day: previousSnapshot.day,
+            date: previousSnapshot.date,
+            time: previousSnapshot.time,
+          };
+          setTasks((prev) =>
+            prev.map((t) => (t.id === taskId ? { ...t, ...restorePayload } : t))
+          );
+          const r = await authenticatedFetch(`/api/tasks/${taskId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(restorePayload),
+          });
+          if (r.ok) {
+            const restored: Task = await r.json();
+            setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...restored } : t)));
+          }
+        },
+        redo: async () => {
+          setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...patch } : t)));
+          const r = await authenticatedFetch(`/api/tasks/${taskId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(patch),
+          });
+          if (r.ok) {
+            const reapplied: Task = await r.json();
+            setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...reapplied } : t)));
+          }
+        },
+      });
+      showToast(`${historyLabel} (Ctrl+Z to Undo)`);
+    } catch (err) {
+      console.error('Failed to schedule/move task:', err);
+      // Rollback optimistic update on failure
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? previousSnapshot : t)));
+    }
+  };
+
+  const handleCreateCategory = async (
+    payload: CreateCategoryPayload
+  ): Promise<Category | null> => {
+    const res = await authenticatedFetch('/api/categories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || 'Failed to create category');
+    }
+    const created: Category = data;
+    setCategories((prev) => [...prev, created]);
+    showToast(`Created category "${created.name}"`);
+    return created;
   };
 
   // Real-time checklist toggle update to MongoDB with Undo/Redo support
   const handleUpdateTask = async (taskId: string, updatedFields: Partial<Task>) => {
     try {
       const existingTask = tasks.find((t) => t.id === taskId);
-      const prevDetails = existingTask?.details
-        ? JSON.parse(JSON.stringify(existingTask.details))
-        : undefined;
-      const nextDetails = updatedFields.details
-        ? JSON.parse(JSON.stringify(updatedFields.details))
-        : undefined;
+      const syncedFields: Partial<Task> = { ...updatedFields };
 
-      // Optimistic update
-      setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...updatedFields } : t)));
-      if (activeTask && activeTask.id === taskId) {
-        setActiveTask((prev) => (prev ? { ...prev, ...updatedFields } : null));
+      // Keep top-level checklist synced with details.goals when toggled in StudyDetails/OtherDetails
+      if (Array.isArray(syncedFields.details?.goals) && syncedFields.checklist === undefined) {
+        syncedFields.checklist = syncedFields.details.goals.map((g, idx) => ({
+          id: String(g.id ?? `chk-${idx}`),
+          text: g.text || `Item ${idx + 1}`,
+          checked: Boolean(g.checked),
+        }));
       }
 
-      await authenticatedFetch(`/api/tasks/${taskId}`, {
+      const prevSnapshot: Partial<Task> = existingTask
+        ? {
+            details: existingTask.details
+              ? JSON.parse(JSON.stringify(existingTask.details))
+              : undefined,
+            exercises: existingTask.exercises
+              ? JSON.parse(JSON.stringify(existingTask.exercises))
+              : undefined,
+            checklist: existingTask.checklist
+              ? JSON.parse(JSON.stringify(existingTask.checklist))
+              : undefined,
+            completed: existingTask.completed,
+            status: existingTask.status,
+          }
+        : {};
+
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...syncedFields } : t)));
+      if (activeTask && activeTask.id === taskId) {
+        setActiveTask((prev) => (prev ? { ...prev, ...syncedFields } : null));
+      }
+
+      const res = await authenticatedFetch(`/api/tasks/${taskId}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(updatedFields),
+        body: JSON.stringify(syncedFields),
       });
+      if (res.ok) {
+        const saved: Task = await res.json();
+        setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...saved } : t)));
+        if (activeTask && activeTask.id === taskId) {
+          setActiveTask((prev) => (prev ? { ...prev, ...saved } : null));
+        }
+      }
 
       if (existingTask) {
         pushHistory({
-          label: `Checklist in "${existingTask.title}"`,
+          label: `Updated "${existingTask.title}"`,
           undo: async () => {
-            const payload = { details: prevDetails };
-            setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...payload } : t)));
+            setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...prevSnapshot } : t)));
             setActiveTask((prev) =>
-              prev && prev.id === taskId ? { ...prev, ...payload } : prev
+              prev && prev.id === taskId ? { ...prev, ...prevSnapshot } : prev
             );
             await authenticatedFetch(`/api/tasks/${taskId}`, {
               method: 'PUT',
               headers: {
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify(payload),
+              body: JSON.stringify(prevSnapshot),
             });
           },
           redo: async () => {
-            const payload = { details: nextDetails };
-            setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...payload } : t)));
+            setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...syncedFields } : t)));
             setActiveTask((prev) =>
-              prev && prev.id === taskId ? { ...prev, ...payload } : prev
+              prev && prev.id === taskId ? { ...prev, ...syncedFields } : prev
             );
             await authenticatedFetch(`/api/tasks/${taskId}`, {
               method: 'PUT',
               headers: {
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify(payload),
+              body: JSON.stringify(syncedFields),
             });
           },
         });
@@ -353,15 +639,21 @@ export default function App() {
 
   const handleTaskClick = (task: Task) => {
     setActiveTask(task);
+    const linkedCategory = task.categoryId
+      ? categories.find((c) => c.id === task.categoryId)
+      : undefined;
     const drills = extractExercises(task);
+
     if (
+      linkedCategory?.kind === 'training' ||
       task.category === 'TRAINING' ||
+      task.category === 'RECOVERY' ||
       drills.length > 0 ||
       /drill/i.test(task.subtitle || '') ||
       /drill/i.test(task.title || '')
     ) {
       setActiveModal('training-details');
-    } else if (task.category === 'STUDYING') {
+    } else if (linkedCategory?.kind === 'studying' || task.category === 'STUDYING') {
       setActiveModal('study-details');
     } else {
       setActiveModal('other-details');
@@ -371,12 +663,22 @@ export default function App() {
   const handleAddTaskOnDay = (day: DayOfWeek, dateStr?: string) => {
     setSelectedDay(day);
     setSelectedDate(dateStr || getYmdForDayOfWeek(day));
+    setSelectedTime(undefined);
+    setActiveTask(null);
+    setActiveModal('task-chooser');
+  };
+
+  const handleOpenFullBuilderAtSlot = (day: DayOfWeek, dateStr: string, timeStr: string) => {
+    setSelectedDay(day);
+    setSelectedDate(dateStr);
+    setSelectedTime(timeStr);
     setActiveTask(null);
     setActiveModal('task-chooser');
   };
 
   const handleOpenModal = (modal: ModalState) => {
     setActiveTask(null);
+    setSelectedTime(undefined);
     const today = getTodayInfo();
     setSelectedDay(today.dayName);
     setSelectedDate(today.dateStr);
@@ -449,10 +751,24 @@ export default function App() {
       {currentView === 'dashboard' && (
         <DashboardView
           tasks={tasks}
+          categories={categories}
+          projects={projects}
+          viewMode={viewMode}
+          onChangeViewMode={handleViewModeChange}
           onOpenModal={handleOpenModal}
           onTaskClick={handleTaskClick}
           onAddTaskDay={handleAddTaskOnDay}
+          onOpenFullBuilderAtSlot={handleOpenFullBuilderAtSlot}
           onUpdateTask={handleUpdateTask}
+          onQuickCreateScheduledTask={handleSaveTask}
+          onScheduleOrMoveTask={handleScheduleOrMoveTask}
+          onQuickAddUnscheduledTask={handleQuickAddUnscheduledTask}
+          onCreateCategory={handleCreateCategory}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          isLoading={isLoading}
           isDarkMode={isDarkMode}
           onToggleDarkMode={toggleDarkMode}
           onLogout={handleReset}
@@ -461,7 +777,7 @@ export default function App() {
 
       {/* Floating Toast Notification */}
       {toastMessage && currentView === 'dashboard' && (
-        <div className="fixed bottom-6 left-6 z-50 bg-white dark:bg-[#161922] text-slate-900 dark:text-[#F3F4F6] border-2 border-black dark:border-[#A855F7] rounded-xl px-4 py-2.5 shadow-[4px_4px_0px_#000] flex items-center gap-2.5 font-display text-xs font-bold animate-in slide-in-from-bottom-2 duration-150">
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-white dark:bg-[#161922] text-slate-900 dark:text-[#F3F4F6] border-2 border-black dark:border-[#A855F7] rounded-xl px-4 py-2.5 shadow-[4px_4px_0px_#000] flex items-center gap-2.5 font-display text-xs font-bold animate-in slide-in-from-bottom-2 duration-150 whitespace-nowrap">
           <span className="material-symbols-outlined text-[17px] text-emerald-600 dark:text-[#10B981] leading-none">
             check_circle
           </span>
@@ -481,6 +797,7 @@ export default function App() {
         onClose={() => {
           setActiveModal(null);
           setActiveTask(null);
+          setSelectedTime(undefined);
         }}
         onSelectType={(type) => {
           if (type === 'study') {
@@ -505,6 +822,7 @@ export default function App() {
         onClose={() => {
           setActiveModal(null);
           setActiveTask(null);
+          setSelectedTime(undefined);
         }}
       />
 
@@ -514,6 +832,7 @@ export default function App() {
         onClose={() => {
           setActiveModal(null);
           setActiveTask(null);
+          setSelectedTime(undefined);
         }}
         title={activeTask ? 'Edit Training Session' : 'New Training Session'}
         badge={
@@ -528,10 +847,12 @@ export default function App() {
           initialTask={activeTask}
           defaultDay={selectedDay}
           defaultDate={selectedDate}
+          defaultTime={selectedTime}
           onSave={handleSaveTask}
           onClose={() => {
             setActiveModal(null);
             setActiveTask(null);
+            setSelectedTime(undefined);
           }}
         />
       </ModalContainer>
@@ -541,6 +862,7 @@ export default function App() {
         onClose={() => {
           setActiveModal(null);
           setActiveTask(null);
+          setSelectedTime(undefined);
         }}
         title={activeTask ? 'Edit Study Session' : 'New Study Session'}
         badge={
@@ -555,10 +877,12 @@ export default function App() {
           initialTask={activeTask}
           defaultDay={selectedDay}
           defaultDate={selectedDate}
+          defaultTime={selectedTime}
           onSave={handleSaveTask}
           onClose={() => {
             setActiveModal(null);
             setActiveTask(null);
+            setSelectedTime(undefined);
           }}
         />
       </ModalContainer>
@@ -568,6 +892,7 @@ export default function App() {
         onClose={() => {
           setActiveModal(null);
           setActiveTask(null);
+          setSelectedTime(undefined);
         }}
         title={activeTask ? 'Edit Activity' : 'New Activity'}
         badge={
@@ -582,10 +907,12 @@ export default function App() {
           initialTask={activeTask}
           defaultDay={selectedDay}
           defaultDate={selectedDate}
+          defaultTime={selectedTime}
           onSave={handleSaveTask}
           onClose={() => {
             setActiveModal(null);
             setActiveTask(null);
+            setSelectedTime(undefined);
           }}
         />
       </ModalContainer>
