@@ -7,6 +7,7 @@ import {
   getCategoryMaterialIcon,
 } from '../../utils/colorThemes';
 import { getWeekNumber } from '../../utils/dateUtils';
+import { getDeadlinesForYmd } from '../../utils/projectUtils';
 import {
   TimelineLaneItem,
   TimelineSettings,
@@ -46,6 +47,7 @@ interface TimelineViewProps {
   ) => Promise<void> | void;
   onQuickAddUnscheduledTask: (payload: QuickAddTaskPayload) => Promise<void> | void;
   onCreateCategory: (payload: CreateCategoryPayload) => Promise<Category | null>;
+  onProjectClick?: (projectId: string) => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -74,6 +76,7 @@ export function TimelineView({
   onScheduleOrMoveTask,
   onQuickAddUnscheduledTask,
   onCreateCategory,
+  onProjectClick,
   canUndo,
   canRedo,
   onUndo,
@@ -722,6 +725,7 @@ export function TimelineView({
                     laneItems={lanesByDayYmd[day.dateStr] || []}
                     categories={categories}
                     projectsById={projectsById}
+                    deadlineProjects={getDeadlinesForYmd(projects, day.dateStr)}
                     startHour={settings.startHour}
                     endHour={settings.endHour}
                     hourWidthPx={settings.zoomLevel}
@@ -730,6 +734,7 @@ export function TimelineView({
                     activeDragPreview={activeDragPreview}
                     onEmptySlotClick={openSlotQuickCreate}
                     onTaskClick={handleTaskBlockClick}
+                    onProjectClick={onProjectClick}
                     onStartMoveBlock={handleStartMoveBlock}
                     onStartResizeBlock={handleStartResizeBlock}
                     onDropPanelTaskOnDay={handleDropPanelTaskOnDay}

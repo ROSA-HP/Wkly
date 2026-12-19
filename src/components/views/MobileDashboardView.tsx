@@ -1,14 +1,17 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Task, DayOfWeek, TaskCategory } from '../../types';
+import { Task, DayOfWeek, TaskCategory, Project } from '../../types';
+import { COLOR_NAME_THEMES } from '../../utils/colorThemes';
 import {
   DayInfo,
   extractTaskYmd,
   getWeekNumber,
   extractExercises,
 } from '../../utils/dateUtils';
+import { getDeadlinesForYmd } from '../../utils/projectUtils';
 
 interface MobileDashboardViewProps {
   tasks: Task[];
+  projects?: Project[];
   weekDays: DayInfo[];
   weekOffset: number;
   onSetWeekOffset: (fn: (prev: number) => number) => void;
@@ -21,6 +24,8 @@ interface MobileDashboardViewProps {
   isDarkMode?: boolean;
   onToggleDarkMode?: () => void;
   onSwitchToTimeline?: () => void;
+  onOpenProjects?: () => void;
+  onProjectClick?: (projectId: string) => void;
   onOpenTasksDrawer?: () => void;
   unscheduledCount?: number;
 }
@@ -92,6 +97,7 @@ function getTaskAuraColor(task: Task): string {
 
 export function MobileDashboardView({
   tasks,
+  projects = [],
   weekDays,
   weekOffset,
   onSetWeekOffset,
@@ -104,6 +110,8 @@ export function MobileDashboardView({
   isDarkMode,
   onToggleDarkMode,
   onSwitchToTimeline,
+  onOpenProjects,
+  onProjectClick,
   onOpenTasksDrawer,
   unscheduledCount = 0,
 }: MobileDashboardViewProps) {
@@ -216,6 +224,15 @@ export function MobileDashboardView({
                   Timeline
                 </button>
               </div>
+            )}
+            {onOpenProjects && (
+              <button
+                type="button"
+                onClick={onOpenProjects}
+                className="px-1.5 py-0.5 bg-[#E9D5FF] dark:bg-[#2E1850] text-slate-900 dark:text-[#E9D5FF] brutal-border rounded text-[9px] font-black cursor-pointer"
+              >
+                Projects
+              </button>
             )}
           </div>
 
@@ -358,6 +375,33 @@ export function MobileDashboardView({
               </span>
             </div>
           </div>
+
+          {/* Active Day Deadline Flag Markers */}
+          {activeDay &&
+            (() => {
+              const dayDeadlines = getDeadlinesForYmd(projects, activeDay.dateStr);
+              if (dayDeadlines.length === 0) return null;
+              return (
+                <div className="flex flex-wrap gap-1.5">
+                  {dayDeadlines.map((dp) => {
+                    const pTheme = COLOR_NAME_THEMES[dp.color] || COLOR_NAME_THEMES.Lavender;
+                    return (
+                      <button
+                        key={dp.id}
+                        type="button"
+                        onClick={() => onProjectClick?.(dp.id)}
+                        className={`px-2 py-1 rounded-lg border-2 border-black shadow-[1.5px_1.5px_0px_#000] flex items-center gap-1 text-[10px] font-black cursor-pointer ${pTheme.cardClasses}`}
+                      >
+                        <span className="material-symbols-outlined text-[13px] text-rose-600 dark:text-[#FB7185]">
+                          flag
+                        </span>
+                        <span>Deadline: {dp.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
 
           {/* Task List Container */}
           <div id="tasks-container" className="space-y-3 md:grid md:grid-cols-2 md:gap-3 md:space-y-0">

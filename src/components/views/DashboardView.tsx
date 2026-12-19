@@ -1,6 +1,7 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Category,
+  CategoryKind,
   DayOfWeek,
   ModalState,
   Project,
@@ -18,6 +19,7 @@ import {
   COLOR_NAME_THEMES,
   getCategoryMaterialIcon,
 } from '../../utils/colorThemes';
+import { getDeadlinesForYmd } from '../../utils/projectUtils';
 import { resolveCategoryForTask } from '../../utils/timelineUtils';
 import { FabMenu } from '../dashboard/FabMenu';
 import { MobileDashboardView } from './MobileDashboardView';
@@ -29,21 +31,43 @@ import {
   TasksPanel,
 } from '../tasks/TasksPanel';
 import { TimelineView } from '../timeline/TimelineView';
+import { CreateProjectPayload } from '../projects/NewProjectModal';
+import { ProjectsView } from '../projects/ProjectsView';
 
 export type DashboardViewMode = 'cards' | 'timeline';
+export type WorkspaceTab = 'calendar' | 'projects';
 
 interface DashboardViewProps {
   tasks: Task[];
   categories: Category[];
   projects: Project[];
+  activeTab: WorkspaceTab;
+  onChangeTab: (tab: WorkspaceTab) => void;
+  selectedProjectId: string | null;
+  onSelectProjectId: (projectId: string | null) => void;
+  onProjectClick: (projectId: string) => void;
+  onCreateProject: (payload: CreateProjectPayload) => Promise<Project | null>;
+  onUpdateProject: (projectId: string, patch: Partial<Project>) => Promise<Project | null>;
+  onDeleteProject: (projectId: string, mode: 'deleteTasks' | 'unassignTasks') => Promise<void>;
+  onReorderProjects: (
+    items: Array<{ id: string; parentId?: string | null; order: number }>
+  ) => Promise<void>;
+  onAddProjectNote: (projectId: string, text: string) => Promise<void>;
+  onUpdateProjectNote: (projectId: string, noteId: string, text: string) => Promise<void>;
+  onDeleteProjectNote: (projectId: string, noteId: string) => Promise<void>;
+  onOpenStructuredTaskModal: (project: Project, categoryKind: CategoryKind) => void;
   viewMode: DashboardViewMode;
   onChangeViewMode: (mode: DashboardViewMode) => void;
   onOpenModal: (modal: ModalState) => void;
   onTaskClick: (task: Task) => void;
   onAddTaskDay?: (day: DayOfWeek, dateStr: string) => void;
   onOpenFullBuilderAtSlot?: (day: DayOfWeek, dateStr: string, timeStr: string) => void;
-  onUpdateTask?: (taskId: string, updatedFields: Partial<Task>) => void;
-  onQuickCreateScheduledTask: (payload: Omit<Task, 'id'>) => Promise<void> | void;
+  onUpdateTask: (
+    taskId: string,
+    updatedFields: Partial<Task>,
+    historyLabel?: string
+  ) => Promise<void>;
+  onQuickCreateScheduledTask: (payload: Omit<Task, 'id'>) => Promise<Task | null>;
   onScheduleOrMoveTask: (
     taskId: string,
     patch: Partial<Task>,
@@ -92,6 +116,19 @@ export function DashboardView({
   tasks,
   categories,
   projects,
+  activeTab,
+  onChangeTab,
+  selectedProjectId,
+  onSelectProjectId,
+  onProjectClick,
+  onCreateProject,
+  onUpdateProject,
+  onDeleteProject,
+  onReorderProjects,
+  onAddProjectNote,
+  onUpdateProjectNote,
+  onDeleteProjectNote,
+  onOpenStructuredTaskModal,
   viewMode,
   onChangeViewMode,
   onOpenModal,
@@ -245,6 +282,11 @@ export function DashboardView({
     [tasks]
   );
 
+  const activeRootProjectsCount = useMemo(
+    () => projects.filter((p) => !p.parentId && p.status !== 'archived').length,
+    [projects]
+  );
+
   // Mobile category bridge for preserved MobileDashboardView
   const mobileLegacyCategory = useMemo(() => {
     if (selectedCategoryFilter === 'ALL') return 'ALL' as const;
@@ -286,7 +328,69 @@ export function DashboardView({
     <section className="flex-1 flex flex-col relative min-h-screen bg-[#FCF9F8] dark:bg-[#0B0D11] transition-colors duration-200 animate-in fade-in">
       {/* Mobile & Tablet Layout (Visible on screens <= 1024px via @media CSS) */}
       <div className="wkly-mobile-tablet-only w-full">
-        {viewMode === 'timeline' ? (
+        {activeTab === 'projects' ? (
+          <div className="min-h-screen flex flex-col bg-[#FCF9F8] dark:bg-[#0B0D11]">
+            <header className="sticky top-0 z-40 bg-white dark:bg-[#161922] border-b-2 border-black dark:border-[#383F50] px-3 py-2 flex items-center justify-between gap-2 font-display">
+              <div className="flex items-center gap-2">
+                <WklyLogo id="mobile-proj-wkly-logo" size="sm" />
+                <div
+                  role="tablist"
+                  aria-label="Mobile Workspace Navigation"
+                  className="flex items-center bg-[#FCF9F8] dark:bg-[#1E232E] border-2 border-black dark:border-[#383F50] rounded-lg overflow-hidden text-[11px] font-black shadow-[1.5px_1.5px_0px_#000]"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={false}
+                    onClick={() => onChangeTab('calendar')}
+                    className="px-2.5 py-1 text-slate-700 dark:text-[#D1D5DB] border-r-2 border-black dark:border-[#383F50] cursor-pointer"
+                  >
+                    Calendar
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={true}
+                    onClick={() => onChangeTab('projects')}
+                    className="px-2.5 py-1 bg-[#8B5CF6] text-white cursor-pointer"
+                  >
+                    Projects ({activeRootProjectsCount})
+                  </button>
+                </div>
+              </div>
+              {onToggleDarkMode && (
+                <button
+                  type="button"
+                  onClick={onToggleDarkMode}
+                  title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Night Mode'}
+                  className="w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] flex items-center justify-center shadow-[1.5px_1.5px_0px_#000] cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px] leading-none">
+                    {isDarkMode ? 'light_mode' : 'dark_mode'}
+                  </span>
+                </button>
+              )}
+            </header>
+            <ProjectsView
+              projects={projects}
+              tasks={tasks}
+              categories={categories}
+              selectedProjectId={selectedProjectId}
+              onSelectProjectId={onSelectProjectId}
+              onCreateProject={onCreateProject}
+              onUpdateProject={onUpdateProject}
+              onDeleteProject={onDeleteProject}
+              onReorderProjects={onReorderProjects}
+              onAddNote={onAddProjectNote}
+              onUpdateNote={onUpdateProjectNote}
+              onDeleteNote={onDeleteProjectNote}
+              onCreateTask={onQuickCreateScheduledTask}
+              onUpdateTask={onUpdateTask}
+              onTaskClick={onTaskClick}
+              onOpenStructuredTaskModal={onOpenStructuredTaskModal}
+            />
+          </div>
+        ) : viewMode === 'timeline' ? (
           <MobileTimelineView
             tasks={tasks}
             scheduledTasks={allFilteredScheduledTasks}
@@ -297,16 +401,21 @@ export function DashboardView({
             onResetWeekOffset={() => setWeekOffset(0)}
             onSwitchToCards={() => onChangeViewMode('cards')}
             onTaskClick={onTaskClick}
-            onQuickCreateScheduledTask={onQuickCreateScheduledTask}
+            onQuickCreateScheduledTask={async (payload) => {
+              await onQuickCreateScheduledTask(payload);
+            }}
             onScheduleOrMoveTask={onScheduleOrMoveTask}
             onQuickAddUnscheduledTask={onQuickAddUnscheduledTask}
             onCreateCategory={onCreateCategory}
+            onOpenProjects={() => onChangeTab('projects')}
+            onProjectClick={onProjectClick}
             isDarkMode={isDarkMode}
             onToggleDarkMode={onToggleDarkMode}
           />
         ) : (
           <MobileDashboardView
             tasks={tasks}
+            projects={projects}
             weekDays={weekDays}
             weekOffset={weekOffset}
             onSetWeekOffset={setWeekOffset}
@@ -319,6 +428,8 @@ export function DashboardView({
             isDarkMode={isDarkMode}
             onToggleDarkMode={onToggleDarkMode}
             onSwitchToTimeline={() => onChangeViewMode('timeline')}
+            onOpenProjects={() => onChangeTab('projects')}
+            onProjectClick={onProjectClick}
             onOpenTasksDrawer={() => setIsCardsTasksDrawerOpen(true)}
             unscheduledCount={unscheduledCount}
           />
@@ -327,15 +438,15 @@ export function DashboardView({
 
       {/* Desktop Layout (Visible on screens > 1024px via @media CSS) */}
       <div className="wkly-desktop-only w-full flex-col flex-1">
-        {/* Top Unified Navbar (Sticky, shared across Cards & Timeline) */}
-        <header className="sticky top-0 z-40 bg-white dark:bg-[#161922] border-b-2 border-black dark:border-[#383F50] px-5 py-2.5 flex items-center justify-between gap-4 font-display transition-colors shadow-xs">
-          {/* Left: Brand Identity + Athlete Title */}
-          <div className="flex items-center gap-3 shrink-0">
+        {/* Top Unified Navbar (Sticky, shared across Calendar & Projects) */}
+        <header className="sticky top-0 z-40 bg-white dark:bg-[#161922] border-b-2 border-black dark:border-[#383F50] px-4 py-2 flex items-center justify-between gap-2 font-display transition-colors shadow-xs">
+          {/* Left: Brand Identity + Primary Workspace Navigation */}
+          <div className="flex items-center gap-2.5 shrink-0">
             <WklyLogo id="desktop-wkly-logo" size="sm" />
-            <div className="h-6 w-[2px] bg-black/15 dark:bg-white/20 hidden md:block"></div>
-            <div className="hidden sm:block">
+            <div className="h-6 w-[2px] bg-black/15 dark:bg-white/20 hidden xl:block"></div>
+            <div className="hidden xl:block">
               <div className="flex items-center gap-1.5">
-                <h1 className="text-sm font-black uppercase tracking-tight text-slate-900 dark:text-[#F3F4F6] leading-none">
+                <h1 className="text-[13px] font-black uppercase tracking-tight text-slate-900 dark:text-[#F3F4F6] leading-none">
                   Rosa's Wkly Plan
                 </h1>
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Live Synced"></span>
@@ -344,106 +455,162 @@ export function DashboardView({
                 Stanford Track & Field · D1
               </p>
             </div>
-          </div>
 
-          {/* Center: Week Navigation Control Bar + View Switcher */}
-          <div className="flex items-center gap-2.5">
-            <div className="flex items-center bg-[#FCF9F8] dark:bg-[#1E232E] border-2 border-black dark:border-[#383F50] rounded-lg shadow-[2px_2px_0px_#000] dark:shadow-[2px_2px_0px_#000000] overflow-hidden text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setWeekOffset((prev) => prev - 1)}
-                title="Previous Week"
-                className="px-2.5 py-1.5 hover:bg-slate-200 dark:hover:bg-[#2A3346] text-slate-900 dark:text-[#F3F4F6] border-r-2 border-black dark:border-[#383F50] flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <span className="material-symbols-outlined text-[16px] leading-none">chevron_left</span>
-              </button>
-
-              <div className="px-3 py-1 flex items-center gap-2 select-none">
-                <span className="material-symbols-outlined text-[15px] text-slate-400 dark:text-[#9CA3AF] leading-none">
-                  calendar_month
-                </span>
-                <span className="font-extrabold text-slate-900 dark:text-[#F3F4F6] tracking-tight whitespace-nowrap">
-                  {weekRangeLabel}
-                </span>
-                <span className="px-1.5 py-0.5 bg-black dark:bg-[#383F50] text-white text-[9px] font-black rounded uppercase">
-                  W{currentWeekNumber}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setWeekOffset((prev) => prev + 1)}
-                title="Next Week"
-                className="px-2.5 py-1.5 hover:bg-slate-200 dark:hover:bg-[#2A3346] text-slate-900 dark:text-[#F3F4F6] border-l-2 border-black dark:border-[#383F50] flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <span className="material-symbols-outlined text-[16px] leading-none">chevron_right</span>
-              </button>
-            </div>
-
-            {weekOffset !== 0 && (
-              <button
-                type="button"
-                onClick={() => setWeekOffset(0)}
-                title="Reset to current week"
-                className="px-2.5 py-1.5 text-[10px] font-black uppercase bg-[#8B5CF6] hover:bg-[#7c3aed] text-white rounded-lg border-2 border-black shadow-[2px_2px_0px_#000] cursor-pointer flex items-center gap-1 transition-transform active:translate-x-0.5 active:translate-y-0.5"
-              >
-                <span className="material-symbols-outlined text-[13px] leading-none">restart_alt</span>
-                <span className="hidden lg:inline">Current Week</span>
-              </button>
-            )}
-
-            {/* Cards | Timeline View Switcher */}
+            {/* Top-Level Workspace Tabs: Calendar | Projects */}
             <div
-              role="group"
-              aria-label="Schedule View Switcher"
+              role="tablist"
+              aria-label="Workspace Navigation"
               className="flex items-center bg-[#FCF9F8] dark:bg-[#1E232E] border-2 border-black dark:border-[#383F50] rounded-lg shadow-[2px_2px_0px_#000] overflow-hidden text-[11px] font-black"
             >
               <button
                 type="button"
-                onClick={() => onChangeViewMode('cards')}
-                aria-pressed={viewMode === 'cards'}
+                role="tab"
+                aria-selected={activeTab === 'calendar'}
+                onClick={() => onChangeTab('calendar')}
                 className={`px-2.5 py-1.5 flex items-center gap-1 cursor-pointer transition-colors border-r-2 border-black dark:border-[#383F50] ${
-                  viewMode === 'cards'
-                    ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11]'
+                  activeTab === 'calendar'
+                    ? 'bg-black text-white dark:bg-white dark:text-[#0B0D11]'
                     : 'text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-200 dark:hover:bg-[#2A3346]'
                 }`}
               >
                 <span className="material-symbols-outlined text-[14px] leading-none">
-                  view_week
+                  calendar_month
                 </span>
-                <span>Cards</span>
+                <span>Calendar</span>
               </button>
               <button
                 type="button"
-                onClick={() => onChangeViewMode('timeline')}
-                aria-pressed={viewMode === 'timeline'}
+                role="tab"
+                aria-selected={activeTab === 'projects'}
+                onClick={() => onChangeTab('projects')}
                 className={`px-2.5 py-1.5 flex items-center gap-1 cursor-pointer transition-colors ${
-                  viewMode === 'timeline'
-                    ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11]'
+                  activeTab === 'projects'
+                    ? 'bg-black text-white dark:bg-white dark:text-[#0B0D11]'
                     : 'text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-200 dark:hover:bg-[#2A3346]'
                 }`}
               >
                 <span className="material-symbols-outlined text-[14px] leading-none">
-                  view_timeline
+                  folder_special
                 </span>
-                <span>Timeline</span>
+                <span>Projects</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[9px] font-mono ${
+                    activeTab === 'projects'
+                      ? 'bg-[#8B5CF6] text-white'
+                      : 'bg-black/10 dark:bg-white/10 text-slate-800 dark:text-[#F3F4F6]'
+                  }`}
+                >
+                  {activeRootProjectsCount}
+                </span>
               </button>
             </div>
           </div>
 
+          {/* Center: Week Navigation Control Bar + View Switcher (Calendar Tab) */}
+          {activeTab === 'calendar' ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center bg-[#FCF9F8] dark:bg-[#1E232E] border-2 border-black dark:border-[#383F50] rounded-lg shadow-[2px_2px_0px_#000] dark:shadow-[2px_2px_0px_#000000] overflow-hidden text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setWeekOffset((prev) => prev - 1)}
+                  title="Previous Week"
+                  className="px-2 py-1.5 hover:bg-slate-200 dark:hover:bg-[#2A3346] text-slate-900 dark:text-[#F3F4F6] border-r-2 border-black dark:border-[#383F50] flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[15px] leading-none">chevron_left</span>
+                </button>
+
+                <div className="px-2.5 py-1 flex items-center gap-1.5 select-none">
+                  <span className="material-symbols-outlined text-[14px] text-slate-400 dark:text-[#9CA3AF] leading-none">
+                    calendar_month
+                  </span>
+                  <span className="font-extrabold text-slate-900 dark:text-[#F3F4F6] tracking-tight whitespace-nowrap">
+                    {weekRangeLabel}
+                  </span>
+                  <span className="px-1.5 py-0.5 bg-black dark:bg-[#383F50] text-white text-[9px] font-black rounded uppercase">
+                    W{currentWeekNumber}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setWeekOffset((prev) => prev + 1)}
+                  title="Next Week"
+                  className="px-2 py-1.5 hover:bg-slate-200 dark:hover:bg-[#2A3346] text-slate-900 dark:text-[#F3F4F6] border-l-2 border-black dark:border-[#383F50] flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[15px] leading-none">chevron_right</span>
+                </button>
+              </div>
+
+              {weekOffset !== 0 && (
+                <button
+                  type="button"
+                  onClick={() => setWeekOffset(0)}
+                  title="Reset to current week"
+                  className="px-2 py-1.5 text-[10px] font-black uppercase bg-[#8B5CF6] hover:bg-[#7c3aed] text-white rounded-lg border-2 border-black shadow-[2px_2px_0px_#000] cursor-pointer flex items-center gap-1 transition-transform active:translate-x-0.5 active:translate-y-0.5"
+                >
+                  <span className="material-symbols-outlined text-[13px] leading-none">restart_alt</span>
+                  <span className="hidden 2xl:inline">Current Week</span>
+                </button>
+              )}
+
+              {/* Cards | Timeline View Switcher */}
+              <div
+                role="group"
+                aria-label="Schedule View Switcher"
+                className="flex items-center bg-[#FCF9F8] dark:bg-[#1E232E] border-2 border-black dark:border-[#383F50] rounded-lg shadow-[2px_2px_0px_#000] overflow-hidden text-[11px] font-black"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeViewMode('cards')}
+                  aria-pressed={viewMode === 'cards'}
+                  className={`px-2 py-1.5 flex items-center gap-1 cursor-pointer transition-colors border-r-2 border-black dark:border-[#383F50] ${
+                    viewMode === 'cards'
+                      ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11]'
+                      : 'text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-200 dark:hover:bg-[#2A3346]'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[14px] leading-none">
+                    view_week
+                  </span>
+                  <span>Cards</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeViewMode('timeline')}
+                  aria-pressed={viewMode === 'timeline'}
+                  className={`px-2 py-1.5 flex items-center gap-1 cursor-pointer transition-colors ${
+                    viewMode === 'timeline'
+                      ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11]'
+                      : 'text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-200 dark:hover:bg-[#2A3346]'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[14px] leading-none">
+                    view_timeline
+                  </span>
+                  <span>Timeline</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="hidden lg:flex items-center gap-2 text-xs font-black text-slate-600 dark:text-[#9CA3AF]">
+              <span className="material-symbols-outlined text-[16px] text-[#8B5CF6]">flag</span>
+              <span>Goals, Milestones & Project Schedules</span>
+            </div>
+          )}
+
           {/* Right: Status Badges, Add Task, Night Mode Toggle, and User Profile */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {/* CNS Readiness */}
-            <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 bg-[#A7F3D0] dark:bg-[#0A291E] text-emerald-950 dark:text-[#10B981] border-2 border-black dark:border-[#10B981] rounded-lg font-black text-[11px] shadow-[2px_2px_0px_#000] cursor-default">
-              <span className="material-symbols-outlined text-[15px] leading-none text-emerald-800 dark:text-[#10B981] animate-pulse">
+            <div className="hidden xl:flex items-center gap-1 px-2 py-1 bg-[#A7F3D0] dark:bg-[#0A291E] text-emerald-950 dark:text-[#10B981] border-2 border-black dark:border-[#10B981] rounded-lg font-black text-[10px] shadow-[2px_2px_0px_#000] cursor-default whitespace-nowrap">
+              <span className="material-symbols-outlined text-[14px] leading-none text-emerald-800 dark:text-[#10B981] animate-pulse">
                 bolt
               </span>
               <span>CNS 94%</span>
             </div>
 
             {/* Streak Badge */}
-            <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 bg-orange-100 dark:bg-[#2E190B] text-orange-950 dark:text-[#F97316] border-2 border-black dark:border-[#F97316] rounded-lg font-black text-[11px] shadow-[2px_2px_0px_#000] cursor-default">
-              <span className="material-symbols-outlined text-[15px] leading-none text-orange-600 dark:text-[#F97316]">
+            <div className="hidden lg:flex items-center gap-1 px-2 py-1 bg-orange-100 dark:bg-[#2E190B] text-orange-950 dark:text-[#F97316] border-2 border-black dark:border-[#F97316] rounded-lg font-black text-[10px] shadow-[2px_2px_0px_#000] cursor-default whitespace-nowrap">
+              <span className="material-symbols-outlined text-[14px] leading-none text-orange-600 dark:text-[#F97316]">
                 local_fire_department
               </span>
               <span>12 DAYS</span>
@@ -453,9 +620,9 @@ export function DashboardView({
             <button
               type="button"
               onClick={handleQuickAddTask}
-              className="px-3 py-1.5 bg-[#8B5CF6] hover:bg-[#7C3AED] text-white text-xs font-black uppercase tracking-wider rounded-lg border-2 border-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer transition-transform active:translate-x-0.5 active:translate-y-0.5"
+              className="px-2.5 py-1.5 bg-[#8B5CF6] hover:bg-[#7C3AED] text-white text-[11px] font-black uppercase tracking-wider rounded-lg border-2 border-black shadow-[2px_2px_0px_#000] flex items-center gap-1 cursor-pointer transition-transform active:translate-x-0.5 active:translate-y-0.5 whitespace-nowrap"
             >
-              <span className="material-symbols-outlined text-[16px] leading-none text-yellow-300">add</span>
+              <span className="material-symbols-outlined text-[15px] leading-none text-yellow-300">add</span>
               <span>Add Task</span>
             </button>
 
@@ -465,16 +632,16 @@ export function DashboardView({
                 type="button"
                 onClick={onToggleDarkMode}
                 title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Night Mode'}
-                className="w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] hover:bg-slate-100 dark:hover:bg-[#2A3346] flex items-center justify-center shadow-[2px_2px_0px_#000] cursor-pointer transition-transform active:translate-x-0.5 active:translate-y-0.5"
+                className="w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] hover:bg-slate-100 dark:hover:bg-[#2A3346] flex items-center justify-center shadow-[2px_2px_0px_#000] cursor-pointer transition-transform active:translate-x-0.5 active:translate-y-0.5 shrink-0"
               >
-                <span className="material-symbols-outlined text-[17px] leading-none">
+                <span className="material-symbols-outlined text-[16px] leading-none">
                   {isDarkMode ? 'light_mode' : 'dark_mode'}
                 </span>
               </button>
             )}
 
             {/* Profile Dropdown Menu */}
-            <div className="relative" ref={profileRef}>
+            <div className="relative shrink-0" ref={profileRef}>
               <button
                 type="button"
                 onClick={() => setIsProfileOpen((prev) => !prev)}
@@ -543,169 +710,197 @@ export function DashboardView({
           </div>
         </header>
 
-        {/* Subheader Filter Controls (Shared by Cards and Timeline) */}
-        <div className="bg-[#F6F3F2] dark:bg-[#1E232E] border-b-2 border-black dark:border-[#383F50] px-5 py-2 flex flex-wrap items-center justify-between gap-3 text-xs font-bold font-display transition-colors">
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-custom pb-0.5">
-            <span className="text-slate-500 dark:text-[#9CA3AF] uppercase tracking-wider text-[10px] font-black mr-1">
-              Filter:
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedCategoryFilter('ALL')}
-              className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer ${
-                selectedCategoryFilter === 'ALL'
-                  ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11] border-black dark:border-white font-black'
-                  : 'bg-white dark:bg-[#161922] text-slate-800 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50 dark:hover:bg-[#2E1850]'
-              }`}
-            >
-              ALL CATEGORIES ({projectScopedWeekTasks.length})
-            </button>
-
-            {categories.map((cat) => {
-              const isSelected = selectedCategoryFilter === cat.id;
-              const count = categoryCounts[cat.id] || 0;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setSelectedCategoryFilter(cat.id)}
-                  className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 uppercase ${getChipClasses(
-                    cat,
-                    isSelected
-                  )}`}
-                >
-                  <span className="material-symbols-outlined text-[15px] leading-none">
-                    {getCategoryMaterialIcon(cat)}
-                  </span>
-                  <span>
-                    {cat.name} ({count})
-                  </span>
-                </button>
-              );
-            })}
-
-            {/* Optional Project Filter */}
-            {projects.length > 0 && (
-              <div className="flex items-center gap-1 ml-1 pl-2 border-l-2 border-black/15 dark:border-white/15 shrink-0">
-                <span className="material-symbols-outlined text-[15px] text-slate-500 dark:text-[#9CA3AF]">
-                  folder
-                </span>
-                <select
-                  aria-label="Filter by project"
-                  value={selectedProjectFilter}
-                  onChange={(e) => setSelectedProjectFilter(e.target.value)}
-                  className="px-2 py-1 border-2 border-black dark:border-[#383F50] rounded bg-white dark:bg-[#161922] text-slate-900 dark:text-[#F3F4F6] text-[11px] font-black shadow-[1.5px_1.5px_0px_#000] cursor-pointer outline-none"
-                >
-                  <option value="ALL">All Projects</option>
-                  <option value="NONE">No Project</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-3 whitespace-nowrap">
-            {viewMode === 'cards' && (
-              <button
-                type="button"
-                onClick={() => setIsCardsTasksDrawerOpen((prev) => !prev)}
-                className={`px-2.5 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] text-[11px] font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  isCardsTasksDrawerOpen
-                    ? 'bg-[#8B5CF6] text-white border-black'
-                    : 'bg-white dark:bg-[#161922] text-slate-900 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50'
-                }`}
-              >
-                <span className="material-symbols-outlined text-[15px] leading-none">
-                  checklist
-                </span>
-                <span>Tasks ({unscheduledCount})</span>
-              </button>
-            )}
-
-            <div className="flex items-center gap-2 text-slate-600 dark:text-[#9CA3AF] font-bold text-[11px]">
-              <span className="material-symbols-outlined text-[15px] leading-none text-slate-400">
-                schedule
-              </span>
-              <span>
-                <strong className="text-black dark:text-[#F3F4F6]">
-                  {weekScheduleStats.blocks}
-                </strong>{' '}
-                {weekScheduleStats.blocks === 1 ? 'block' : 'blocks'} ·{' '}
-                <strong className="text-black dark:text-[#F3F4F6]">
-                  {weekScheduleStats.hoursScheduled}
-                </strong>{' '}
-                hrs scheduled
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Main View Body */}
-        {viewMode === 'timeline' ? (
-          <TimelineView
-            tasks={tasks}
-            scheduledTasks={allFilteredScheduledTasks}
-            categories={categories}
+        {activeTab === 'projects' ? (
+          <ProjectsView
             projects={projects}
-            weekOffset={weekOffset}
-            onSetWeekOffset={setWeekOffset}
-            onResetWeekOffset={() => setWeekOffset(0)}
-            onBackToCards={() => onChangeViewMode('cards')}
+            tasks={tasks}
+            categories={categories}
+            selectedProjectId={selectedProjectId}
+            onSelectProjectId={onSelectProjectId}
+            onCreateProject={onCreateProject}
+            onUpdateProject={onUpdateProject}
+            onDeleteProject={onDeleteProject}
+            onReorderProjects={onReorderProjects}
+            onAddNote={onAddProjectNote}
+            onUpdateNote={onUpdateProjectNote}
+            onDeleteNote={onDeleteProjectNote}
+            onCreateTask={onQuickCreateScheduledTask}
+            onUpdateTask={onUpdateTask}
             onTaskClick={onTaskClick}
-            onQuickCreateScheduledTask={onQuickCreateScheduledTask}
-            onOpenFullBuilderAtSlot={(day, dateStr, timeStr) => {
-              if (onOpenFullBuilderAtSlot) {
-                onOpenFullBuilderAtSlot(day, dateStr, timeStr);
-              } else if (onAddTaskDay) {
-                onAddTaskDay(day, dateStr);
-              }
-            }}
-            onScheduleOrMoveTask={onScheduleOrMoveTask}
-            onQuickAddUnscheduledTask={onQuickAddUnscheduledTask}
-            onCreateCategory={onCreateCategory}
-            canUndo={canUndo}
-            canRedo={canRedo}
-            onUndo={onUndo}
-            onRedo={onRedo}
-            isLoading={isLoading}
+            onOpenStructuredTaskModal={onOpenStructuredTaskModal}
           />
         ) : (
-          /* Existing 7-Day Grid (Preserved Baseline) */
-          <div className="flex-1 p-6 overflow-x-auto scrollbar-custom">
-            <div className="grid grid-cols-7 gap-4 min-w-[1220px] items-stretch pb-24">
-              {weekDays.map((day, idx) => (
-                <div
-                  key={`${day.name}-${day.dateStr}`}
-                  style={{ animationDelay: `${idx * 60}ms` }}
-                  className="animate-in fade-in slide-in-from-bottom-3 duration-300 fill-mode-both"
+          <>
+            {/* Subheader Filter Controls (Shared by Cards and Timeline) */}
+            <div className="bg-[#F6F3F2] dark:bg-[#1E232E] border-b-2 border-black dark:border-[#383F50] px-5 py-2 flex flex-wrap items-center justify-between gap-3 text-xs font-bold font-display transition-colors">
+              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-custom pb-0.5">
+                <span className="text-slate-500 dark:text-[#9CA3AF] uppercase tracking-wider text-[10px] font-black mr-1">
+                  Filter:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategoryFilter('ALL')}
+                  className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer ${
+                    selectedCategoryFilter === 'ALL'
+                      ? 'bg-[#8B5CF6] dark:bg-[#A855F7] text-white dark:text-[#0B0D11] border-black dark:border-white font-black'
+                      : 'bg-white dark:bg-[#161922] text-slate-800 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50 dark:hover:bg-[#2E1850]'
+                  }`}
                 >
-                  <DayColumn
-                    day={day}
-                    tasks={getTasksForDay(day)}
-                    onTaskClick={onTaskClick}
-                    onAddTask={(dayName, dateStr) => {
-                      if (onAddTaskDay) {
-                        onAddTaskDay(dayName, dateStr);
-                      } else {
-                        onOpenModal('task-chooser');
-                      }
-                    }}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+                  ALL CATEGORIES ({projectScopedWeekTasks.length})
+                </button>
 
-        <FabMenu onOpenModal={onOpenModal} />
+                {categories.map((cat) => {
+                  const isSelected = selectedCategoryFilter === cat.id;
+                  const count = categoryCounts[cat.id] || 0;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setSelectedCategoryFilter(cat.id)}
+                      className={`px-3 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 uppercase ${getChipClasses(
+                        cat,
+                        isSelected
+                      )}`}
+                    >
+                      <span className="material-symbols-outlined text-[15px] leading-none">
+                        {getCategoryMaterialIcon(cat)}
+                      </span>
+                      <span>
+                        {cat.name} ({count})
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {/* Optional Project Filter */}
+                {projects.length > 0 && (
+                  <div className="flex items-center gap-1 ml-1 pl-2 border-l-2 border-black/15 dark:border-white/15 shrink-0">
+                    <span className="material-symbols-outlined text-[15px] text-slate-500 dark:text-[#9CA3AF]">
+                      folder
+                    </span>
+                    <select
+                      aria-label="Filter by project"
+                      value={selectedProjectFilter}
+                      onChange={(e) => setSelectedProjectFilter(e.target.value)}
+                      className="px-2 py-1 border-2 border-black dark:border-[#383F50] rounded bg-white dark:bg-[#161922] text-slate-900 dark:text-[#F3F4F6] text-[11px] font-black shadow-[1.5px_1.5px_0px_#000] cursor-pointer outline-none"
+                    >
+                      <option value="ALL">All Projects</option>
+                      <option value="NONE">No Project</option>
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 whitespace-nowrap">
+                {viewMode === 'cards' && (
+                  <button
+                    type="button"
+                    onClick={() => setIsCardsTasksDrawerOpen((prev) => !prev)}
+                    className={`px-2.5 py-1 border-2 rounded shadow-[1.5px_1.5px_0px_#000] text-[11px] font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isCardsTasksDrawerOpen
+                        ? 'bg-[#8B5CF6] text-white border-black'
+                        : 'bg-white dark:bg-[#161922] text-slate-900 dark:text-[#F3F4F6] border-black dark:border-[#383F50] hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[15px] leading-none">
+                      checklist
+                    </span>
+                    <span>Tasks ({unscheduledCount})</span>
+                  </button>
+                )}
+
+                <div className="flex items-center gap-2 text-slate-600 dark:text-[#9CA3AF] font-bold text-[11px]">
+                  <span className="material-symbols-outlined text-[15px] leading-none text-slate-400">
+                    schedule
+                  </span>
+                  <span>
+                    <strong className="text-black dark:text-[#F3F4F6]">
+                      {weekScheduleStats.blocks}
+                    </strong>{' '}
+                    {weekScheduleStats.blocks === 1 ? 'block' : 'blocks'} ·{' '}
+                    <strong className="text-black dark:text-[#F3F4F6]">
+                      {weekScheduleStats.hoursScheduled}
+                    </strong>{' '}
+                    hrs scheduled
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Main View Body */}
+            {viewMode === 'timeline' ? (
+              <TimelineView
+                tasks={tasks}
+                scheduledTasks={allFilteredScheduledTasks}
+                categories={categories}
+                projects={projects}
+                weekOffset={weekOffset}
+                onSetWeekOffset={setWeekOffset}
+                onResetWeekOffset={() => setWeekOffset(0)}
+                onBackToCards={() => onChangeViewMode('cards')}
+                onTaskClick={onTaskClick}
+                onQuickCreateScheduledTask={async (payload) => {
+                  await onQuickCreateScheduledTask(payload);
+                }}
+                onOpenFullBuilderAtSlot={(day, dateStr, timeStr) => {
+                  if (onOpenFullBuilderAtSlot) {
+                    onOpenFullBuilderAtSlot(day, dateStr, timeStr);
+                  } else if (onAddTaskDay) {
+                    onAddTaskDay(day, dateStr);
+                  }
+                }}
+                onScheduleOrMoveTask={onScheduleOrMoveTask}
+                onQuickAddUnscheduledTask={onQuickAddUnscheduledTask}
+                onCreateCategory={onCreateCategory}
+                onProjectClick={onProjectClick}
+                canUndo={canUndo}
+                canRedo={canRedo}
+                onUndo={onUndo}
+                onRedo={onRedo}
+                isLoading={isLoading}
+              />
+            ) : (
+              /* Existing 7-Day Grid (Preserved Baseline) */
+              <div className="flex-1 p-6 overflow-x-auto scrollbar-custom">
+                <div className="grid grid-cols-7 gap-4 min-w-[1220px] items-stretch pb-24">
+                  {weekDays.map((day, idx) => (
+                    <div
+                      key={`${day.name}-${day.dateStr}`}
+                      style={{ animationDelay: `${idx * 60}ms` }}
+                      className="animate-in fade-in slide-in-from-bottom-3 duration-300 fill-mode-both"
+                    >
+                      <DayColumn
+                        day={day}
+                        tasks={getTasksForDay(day)}
+                        deadlineProjects={getDeadlinesForYmd(projects, day.dateStr)}
+                        onProjectClick={onProjectClick}
+                        onTaskClick={onTaskClick}
+                        onAddTask={(dayName, dateStr) => {
+                          if (onAddTaskDay) {
+                            onAddTaskDay(dayName, dateStr);
+                          } else {
+                            onOpenModal('task-chooser');
+                          }
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <FabMenu onOpenModal={onOpenModal} />
+          </>
+        )}
       </div>
 
       {/* Slide-Over Tasks Drawer in Cards Mode (Desktop + Mobile Cards) */}
-      {viewMode === 'cards' && isCardsTasksDrawerOpen && (
+      {activeTab === 'calendar' && viewMode === 'cards' && isCardsTasksDrawerOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex justify-end"
           onClick={() => setIsCardsTasksDrawerOpen(false)}

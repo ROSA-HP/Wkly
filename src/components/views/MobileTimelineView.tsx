@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Category, DayOfWeek, Project, Task } from '../../types';
-import { COLOR_NAME_TO_TINT_CLASS, getTaskTheme } from '../../utils/colorThemes';
+import { COLOR_NAME_THEMES, COLOR_NAME_TO_TINT_CLASS, getTaskTheme } from '../../utils/colorThemes';
 import { DayInfo, getWeekNumber } from '../../utils/dateUtils';
+import { getDeadlinesForYmd } from '../../utils/projectUtils';
 import {
   buildScheduledStartIso,
   formatHourAxisLabel,
@@ -34,6 +35,8 @@ interface MobileTimelineViewProps {
   ) => Promise<void> | void;
   onQuickAddUnscheduledTask: (payload: QuickAddTaskPayload) => Promise<void> | void;
   onCreateCategory: (payload: CreateCategoryPayload) => Promise<Category | null>;
+  onOpenProjects?: () => void;
+  onProjectClick?: (projectId: string) => void;
   isDarkMode?: boolean;
   onToggleDarkMode?: () => void;
 }
@@ -54,6 +57,8 @@ export function MobileTimelineView({
   onScheduleOrMoveTask,
   onQuickAddUnscheduledTask,
   onCreateCategory,
+  onOpenProjects,
+  onProjectClick,
   isDarkMode,
   onToggleDarkMode,
 }: MobileTimelineViewProps) {
@@ -215,6 +220,15 @@ export function MobileTimelineView({
               Timeline
             </button>
           </div>
+          {onOpenProjects && (
+            <button
+              type="button"
+              onClick={onOpenProjects}
+              className="px-2 py-1 bg-[#E9D5FF] dark:bg-[#2E1850] text-slate-900 dark:text-[#E9D5FF] border-2 border-black dark:border-[#383F50] rounded-lg text-[10px] font-black cursor-pointer"
+            >
+              Projects
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -300,6 +314,31 @@ export function MobileTimelineView({
           </span>
           <span>{dayScheduledItems.length} scheduled</span>
         </div>
+        {activeDay &&
+          (() => {
+            const dayDeadlines = getDeadlinesForYmd(projects, activeDay.dateStr);
+            if (dayDeadlines.length === 0) return null;
+            return (
+              <div className="mt-1.5 flex flex-wrap gap-1 px-1">
+                {dayDeadlines.map((dp) => {
+                  const pTheme = COLOR_NAME_THEMES[dp.color] || COLOR_NAME_THEMES.Lavender;
+                  return (
+                    <button
+                      key={dp.id}
+                      type="button"
+                      onClick={() => onProjectClick?.(dp.id)}
+                      className={`px-2 py-0.5 rounded border border-black flex items-center gap-1 text-[9.5px] font-black cursor-pointer ${pTheme.cardClasses}`}
+                    >
+                      <span className="material-symbols-outlined text-[12px] text-rose-600 dark:text-[#FB7185]">
+                        flag
+                      </span>
+                      <span>Deadline: {dp.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
       </nav>
 
       {/* Vertical Day Agenda */}

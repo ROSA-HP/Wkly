@@ -1,6 +1,6 @@
 import React from 'react';
 import { Category, Project, Task } from '../../types';
-import { getTaskTheme } from '../../utils/colorThemes';
+import { COLOR_NAME_THEMES, getTaskTheme } from '../../utils/colorThemes';
 import { DayInfo } from '../../utils/dateUtils';
 import {
   TimeFormatOption,
@@ -11,7 +11,7 @@ import {
   snapMinutesTo15,
 } from '../../utils/timelineUtils';
 
-export const DAY_LABEL_COL_WIDTH = 96;
+export const DAY_LABEL_COL_WIDTH = 112;
 const BASE_LANE_HEIGHT = 64;
 const ROW_PADDING_Y = 8;
 
@@ -27,6 +27,7 @@ interface TimelineDayRowProps {
   laneItems: TimelineLaneItem[];
   categories: Category[];
   projectsById: Record<string, Project>;
+  deadlineProjects?: Project[];
   startHour: number;
   endHour: number;
   hourWidthPx: number;
@@ -35,6 +36,7 @@ interface TimelineDayRowProps {
   activeDragPreview: ActiveDragPreview | null;
   onEmptySlotClick: (day: DayInfo, snappedMinuteOfDay: number) => void;
   onTaskClick: (task: Task) => void;
+  onProjectClick?: (projectId: string) => void;
   onStartMoveBlock: (e: React.PointerEvent, task: Task, laneItem: TimelineLaneItem) => void;
   onStartResizeBlock: (e: React.PointerEvent, task: Task, laneItem: TimelineLaneItem) => void;
   onDropPanelTaskOnDay: (taskId: string, day: DayInfo, snappedMinuteOfDay: number) => void;
@@ -45,6 +47,7 @@ export const TimelineDayRow = React.memo(function TimelineDayRow({
   laneItems,
   categories,
   projectsById,
+  deadlineProjects = [],
   startHour,
   endHour,
   hourWidthPx,
@@ -53,6 +56,7 @@ export const TimelineDayRow = React.memo(function TimelineDayRow({
   activeDragPreview,
   onEmptySlotClick,
   onTaskClick,
+  onProjectClick,
   onStartMoveBlock,
   onStartResizeBlock,
   onDropPanelTaskOnDay,
@@ -162,6 +166,34 @@ export const TimelineDayRow = React.memo(function TimelineDayRow({
         <span className="text-[9px] font-bold text-slate-400 dark:text-[#64748B] mt-0.5">
           {day.monthShort}
         </span>
+
+        {deadlineProjects.length > 0 && (
+          <div className="mt-1 space-y-0.5 w-full">
+            {deadlineProjects.slice(0, 2).map((dp) => {
+              const pTheme = COLOR_NAME_THEMES[dp.color] || COLOR_NAME_THEMES.Lavender;
+              return (
+                <button
+                  key={dp.id}
+                  type="button"
+                  data-deadline-flag={dp.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onProjectClick?.(dp.id);
+                  }}
+                  title={`Deadline: ${dp.title}`}
+                  className={`w-full px-1 py-0.5 rounded border border-black flex items-center gap-1 text-left cursor-pointer hover:brightness-95 ${pTheme.cardClasses}`}
+                >
+                  <span className="material-symbols-outlined text-[11px] leading-none text-rose-600 dark:text-[#FB7185] shrink-0">
+                    flag
+                  </span>
+                  <span className="text-[8.5px] font-black text-slate-900 dark:text-[#F3F4F6] truncate">
+                    {dp.title}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Horizontal Time Track */}

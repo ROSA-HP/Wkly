@@ -20,7 +20,7 @@ import {
   getCategoryByIdForUser,
   mapKindToLegacyCategory,
 } from '../services/categoryService.js';
-import { getProjectByIdForUser } from '../services/projectService.js';
+import { ensureDemoProjectsForUser, getProjectByIdForUser } from '../services/projectService.js';
 import {
   buildIdempotentMigrationPatch,
   computeWeekScheduleStats,
@@ -1009,28 +1009,97 @@ async function validateTaskAdditiveInputs(
   return {};
 }
 
+const seededDemoBaseTasksUsers = new Set<string>();
+const demoBaseTaskSeedLocks = new Map<string, Promise<void>>();
+
+async function ensureDemoBaseTasksForUser(userId: string, userCategories: any[]) {
+  if (userId !== 'demo-athlete-1' || initialTasks.length === 0) return;
+  if (seededDemoBaseTasksUsers.has(userId)) return;
+
+  const existingLock = demoBaseTaskSeedLocks.get(userId);
+  if (existingLock) {
+    await existingLock;
+    return;
+  }
+
+  const runSeed = async () => {
+    try {
+      if (mongoose.connection.readyState === 1) {
+        const nonProjectCount = await Task.countDocuments({
+          userId,
+          $or: [{ projectId: null }, { projectId: { $exists: false } }],
+        });
+        if (nonProjectCount === 0) {
+          const seedData = initialTasks.map((t) => {
+            const { id: _id, ...rest } = t;
+            const normalized = normalizeTaskBody(rest);
+            const catMatch =
+              userCategories.find(
+                (c) =>
+                  c.kind ===
+                  (normalized.category === 'TRAINING'
+                    ? 'training'
+                    : normalized.category === 'STUDYING'
+                    ? 'studying'
+                    : 'other')
+              ) || userCategories[0];
+            return {
+              ...normalized,
+              categoryId: catMatch ? catMatch.id : null,
+              userId,
+            };
+          });
+          await Task.insertMany(seedData);
+        }
+      } else {
+        const nonProjectCount = fallbackTasks.filter(
+          (t) => t.userId === userId && !t.projectId
+        ).length;
+        if (nonProjectCount === 0) {
+          const seeded: FallbackTask[] = initialTasks.map((t) => {
+            const normalized = normalizeTaskBody(t);
+            const catMatch =
+              userCategories.find(
+                (c) =>
+                  c.kind ===
+                  (normalized.category === 'TRAINING'
+                    ? 'training'
+                    : normalized.category === 'STUDYING'
+                    ? 'studying'
+                    : 'other')
+              ) || userCategories[0];
+            return {
+              ...normalized,
+              categoryId: catMatch ? catMatch.id : null,
+              scheduledStart: normalized.scheduledStart,
+              id: `task-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+              userId,
+            };
+          });
+          fallbackTasks.push(...seeded);
+        }
+      }
+      seededDemoBaseTasksUsers.add(userId);
+    } finally {
+      demoBaseTaskSeedLocks.delete(userId);
+    }
+  };
+
+  const promise = runSeed();
+  demoBaseTaskSeedLocks.set(userId, promise);
+  await promise;
+}
+
 async function getNormalizedUserTasks(userId: string) {
   const userCategories = await ensureDefaultCategoriesForUser(userId);
 
+  if (userId === 'demo-athlete-1') {
+    await ensureDemoBaseTasksForUser(userId, userCategories);
+    await ensureDemoProjectsForUser(userId);
+  }
+
   if (mongoose.connection.readyState === 1) {
-    let tasks = await Task.find({ userId });
-    if (tasks.length === 0 && initialTasks.length > 0 && userId === 'demo-athlete-1') {
-      const seedData = initialTasks.map((t) => {
-        const { id: _id, ...rest } = t;
-        const normalized = normalizeTaskBody(rest);
-        const catMatch =
-          userCategories.find(
-            (c) => c.kind === (normalized.category === 'TRAINING' ? 'training' : normalized.category === 'STUDYING' ? 'studying' : 'other')
-          ) || userCategories[0];
-        return {
-          ...normalized,
-          categoryId: catMatch ? catMatch.id : null,
-          userId,
-        };
-      });
-      const created = await Task.insertMany(seedData);
-      tasks = created as any;
-    }
+    const tasks = await Task.find({ userId });
 
     for (const t of tasks) {
       const rawObj = t.toObject();
@@ -1057,20 +1126,7 @@ async function getNormalizedUserTasks(userId: string) {
     };
   }
 
-  let userTasks = fallbackTasks.filter((t) => t.userId === userId);
-  if (userTasks.length === 0 && initialTasks.length > 0 && userId === 'demo-athlete-1') {
-    const seeded: FallbackTask[] = initialTasks.map((t) => {
-      const normalized = normalizeTaskBody(t);
-      return {
-        ...normalized,
-        scheduledStart: normalized.scheduledStart,
-        id: `task-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        userId,
-      };
-    });
-    fallbackTasks.push(...seeded);
-    userTasks = seeded;
-  }
+  const userTasks = fallbackTasks.filter((t) => t.userId === userId);
 
   for (const t of userTasks) {
     const migrationPatch = buildIdempotentMigrationPatch(t, userCategories);

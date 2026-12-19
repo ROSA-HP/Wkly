@@ -1,5 +1,6 @@
 import { useState, useEffect, FormEvent } from 'react';
-import { Task, DayOfWeek, GoalItem } from '../../types';
+import { AllowedColorName, Task, DayOfWeek, GoalItem } from '../../types';
+import { COLOR_NAME_TO_TINT_CLASS } from '../../utils/colorThemes';
 import { ClockTimePicker } from './ClockTimePicker';
 import {
   getTodayInfo,
@@ -14,11 +15,26 @@ interface StudyFormProps {
   defaultDay?: DayOfWeek;
   defaultDate?: string;
   defaultTime?: string;
+  defaultProjectId?: string | null;
+  defaultColor?: AllowedColorName;
+  defaultColorTint?: string;
+  defaultCategoryId?: string | null;
   onSave: (task: Omit<Task, 'id'>) => void;
   onClose: () => void;
 }
 
-export function StudyForm({ initialTask, defaultDay, defaultDate, defaultTime, onSave, onClose }: StudyFormProps) {
+export function StudyForm({
+  initialTask,
+  defaultDay,
+  defaultDate,
+  defaultTime,
+  defaultProjectId,
+  defaultColor,
+  defaultColorTint,
+  defaultCategoryId,
+  onSave,
+  onClose,
+}: StudyFormProps) {
   const autonomousToday = getTodayInfo();
   const initialDay: DayOfWeek =
     initialTask?.day ||
@@ -38,7 +54,11 @@ export function StudyForm({ initialTask, defaultDay, defaultDate, defaultTime, o
   const [studyType, setStudyType] = useState(
     initialTask?.details?.studyType || 'Problem Set / Homework'
   );
-  const [colorTint, setColorTint] = useState(initialTask?.colorTint || 'bg-[#bae6fd]');
+  const [colorTint, setColorTint] = useState(
+    initialTask?.colorTint ||
+      defaultColorTint ||
+      (defaultColor ? COLOR_NAME_TO_TINT_CLASS[defaultColor] : 'bg-[#bae6fd]')
+  );
   const [notes, setNotes] = useState(initialTask?.details?.notes || '');
 
   // Empty checklist by default as requested, or load existing if editing
@@ -76,6 +96,9 @@ export function StudyForm({ initialTask, defaultDay, defaultDate, defaultTime, o
       time,
       duration,
       colorTint,
+      ...(defaultProjectId !== undefined && !initialTask ? { projectId: defaultProjectId } : {}),
+      ...(defaultColor && !initialTask ? { color: defaultColor } : {}),
+      ...(defaultCategoryId && !initialTask ? { categoryId: defaultCategoryId } : {}),
       subtitle: `${studyType} • ${duration}`,
       details: { studyType, goals, notes, date, isoDate: `${date}T10:00:00.000Z` },
     });

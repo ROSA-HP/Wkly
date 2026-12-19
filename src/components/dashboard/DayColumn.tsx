@@ -1,4 +1,5 @@
-import { Task, DayOfWeek } from '../../types';
+import { Task, DayOfWeek, Project } from '../../types';
+import { COLOR_NAME_THEMES as SHARED_COLOR_THEMES } from '../../utils/colorThemes';
 import { DayInfo, extractExercises } from '../../utils/dateUtils';
 
 export type { DayInfo };
@@ -232,8 +233,10 @@ interface DayColumnProps {
   key?: string;
   day: DayInfo;
   tasks: Task[];
+  deadlineProjects?: Project[];
   onTaskClick: (task: Task) => void;
   onAddTask: (day: DayOfWeek, dateStr: string) => void;
+  onProjectClick?: (projectId: string) => void;
 }
 
 function getStartMinutes(task: Task): number {
@@ -264,7 +267,14 @@ function getStartMinutes(task: Task): number {
   return 9999;
 }
 
-export function DayColumn({ day, tasks, onTaskClick, onAddTask }: DayColumnProps) {
+export function DayColumn({
+  day,
+  tasks,
+  deadlineProjects = [],
+  onTaskClick,
+  onAddTask,
+  onProjectClick,
+}: DayColumnProps) {
   const shortName = day.name.substring(0, 3).toUpperCase();
   const sortedTasks = [...tasks].sort((a, b) => getStartMinutes(a) - getStartMinutes(b));
 
@@ -307,6 +317,31 @@ export function DayColumn({ day, tasks, onTaskClick, onAddTask }: DayColumnProps
             </>
           )}
         </div>
+
+        {deadlineProjects.length > 0 && (
+          <div className="mb-2.5 space-y-1.5">
+            {deadlineProjects.map((proj) => {
+              const pTheme = SHARED_COLOR_THEMES[proj.color] || SHARED_COLOR_THEMES.Lavender;
+              return (
+                <button
+                  key={proj.id}
+                  type="button"
+                  data-deadline-flag={proj.id}
+                  onClick={() => onProjectClick?.(proj.id)}
+                  title={`Project Deadline: ${proj.title}`}
+                  className={`w-full px-2 py-1 rounded-md border-2 border-black shadow-[1.5px_1.5px_0px_#000] flex items-center gap-1.5 text-left cursor-pointer hover:brightness-95 transition-all ${pTheme.cardClasses}`}
+                >
+                  <span className="material-symbols-outlined text-[13px] leading-none text-rose-600 dark:text-[#FB7185] shrink-0">
+                    flag
+                  </span>
+                  <span className="text-[10px] font-black text-slate-900 dark:text-[#F3F4F6] truncate">
+                    {proj.title}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="space-y-2.5">
           {sortedTasks.map((task) => (

@@ -201,7 +201,12 @@ export const enforceUserTokenQuota = async (
       return res.status(401).json({ error: 'Unauthorized: User identity required for token quota' });
     }
 
-    const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
+    const rawPrompt =
+      typeof req.body?.prompt === 'string'
+        ? req.body.prompt
+        : typeof req.body?.goal === 'string'
+        ? req.body.goal
+        : '';
     if (rawPrompt.length > MAX_PROMPT_CHARS) {
       return res.status(400).json({
         error: `Prompt exceeds maximum allowed length of ${MAX_PROMPT_CHARS} characters`,

@@ -1,5 +1,6 @@
 import { useState, useEffect, FormEvent } from 'react';
-import { Task, DayOfWeek, ExerciseItem } from '../../types';
+import { AllowedColorName, Task, DayOfWeek, ExerciseItem } from '../../types';
+import { COLOR_NAME_TO_TINT_CLASS } from '../../utils/colorThemes';
 import { ClockTimePicker } from './ClockTimePicker';
 import {
   getTodayInfo,
@@ -15,11 +16,26 @@ interface TrainingFormProps {
   defaultDay?: DayOfWeek;
   defaultDate?: string;
   defaultTime?: string;
+  defaultProjectId?: string | null;
+  defaultColor?: AllowedColorName;
+  defaultColorTint?: string;
+  defaultCategoryId?: string | null;
   onSave: (task: Omit<Task, 'id'>) => void;
   onClose: () => void;
 }
 
-export function TrainingForm({ initialTask, defaultDay, defaultDate, defaultTime, onSave, onClose }: TrainingFormProps) {
+export function TrainingForm({
+  initialTask,
+  defaultDay,
+  defaultDate,
+  defaultTime,
+  defaultProjectId,
+  defaultColor,
+  defaultColorTint,
+  defaultCategoryId,
+  onSave,
+  onClose,
+}: TrainingFormProps) {
   const autonomousToday = getTodayInfo();
   const initialDay: DayOfWeek =
     initialTask?.day ||
@@ -36,7 +52,11 @@ export function TrainingForm({ initialTask, defaultDay, defaultDate, defaultTime
   const [date, setDate] = useState<string>(initialDate);
   const [time, setTime] = useState(initialTask?.time || defaultTime || '08:00 AM');
   const [duration, setDuration] = useState(initialTask?.duration || '60 min');
-  const [colorTint, setColorTint] = useState(initialTask?.colorTint || 'bg-[#fce7f3]');
+  const [colorTint, setColorTint] = useState(
+    initialTask?.colorTint ||
+      defaultColorTint ||
+      (defaultColor ? COLOR_NAME_TO_TINT_CLASS[defaultColor] : 'bg-[#fce7f3]')
+  );
   const [notes, setNotes] = useState(initialTask?.details?.notes || '');
 
   // Initialize drills reliably from initialTask
@@ -73,6 +93,9 @@ export function TrainingForm({ initialTask, defaultDay, defaultDate, defaultTime
       time,
       duration,
       colorTint,
+      ...(defaultProjectId !== undefined && !initialTask ? { projectId: defaultProjectId } : {}),
+      ...(defaultColor && !initialTask ? { color: defaultColor } : {}),
+      ...(defaultCategoryId && !initialTask ? { categoryId: defaultCategoryId } : {}),
       subtitle: exercises.length > 0 ? `${exercises.length} Drills Scheduled` : 'Training Workout',
       exercises,
       details: { exercises, notes, date, isoDate: `${date}T08:00:00.000Z` },

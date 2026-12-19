@@ -1,25 +1,28 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
+  AllowedColorName,
   ViewState,
   ModalState,
   Task,
   DayOfWeek,
   Category,
+  CategoryKind,
   Project,
 } from './types';
 import {
   getTodayInfo,
   getYmdForDayOfWeek,
   getYmdForDayInSameWeek,
-  getDayNameFromDateStr,
   extractExercises,
 } from './utils/dateUtils';
 import { authenticatedFetch } from './utils/api';
+import { COLOR_NAME_TO_TINT_CLASS } from './utils/colorThemes';
 import { Header } from './components/layout/Header';
 import { LoginView } from './components/views/LoginView';
 import {
   DashboardView,
   DashboardViewMode,
+  WorkspaceTab,
 } from './components/views/DashboardView';
 import { ModalContainer } from './components/modals/ModalContainer';
 import { TrainingForm } from './components/modals/TrainingForm';
@@ -35,6 +38,7 @@ import {
   CreateCategoryPayload,
   QuickAddTaskPayload,
 } from './components/tasks/TasksPanel';
+import { CreateProjectPayload } from './components/projects/NewProjectModal';
 import { buildScheduledStartIso } from './utils/timelineUtils';
 
 interface HistoryCommand {
@@ -92,6 +96,13 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('calendar');
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [pendingTaskProjectContext, setPendingTaskProjectContext] = useState<{
+    projectId: string;
+    color: AllowedColorName;
+    categoryId: string | null;
+  } | null>(null);
   const [activeUserId, setActiveUserId] = useState<string>(() => getCurrentUserIdFromToken());
   const [viewMode, setViewMode] = useState<DashboardViewMode>(() =>
     loadViewModeForUser(getCurrentUserIdFromToken())
@@ -292,6 +303,9 @@ export default function App() {
     setCurrentView('login');
     setActiveModal(null);
     setActiveTask(null);
+    setPendingTaskProjectContext(null);
+    setActiveTab('calendar');
+    setSelectedProjectId(null);
     setTasks([]);
     setCategories([]);
     setProjects([]);
@@ -300,9 +314,23 @@ export default function App() {
   };
 
   // Handles both creating a new task or updating an existing one in the database
-  const handleSaveTask = async (taskData: Omit<Task, 'id'>) => {
+  const handleSaveTask = async (taskData: Omit<Task, 'id'>): Promise<Task | null> => {
     try {
       const preparedTaskData: Omit<Task, 'id'> = { ...taskData };
+
+      if (!activeTask && pendingTaskProjectContext) {
+        if (preparedTaskData.projectId === undefined) {
+          preparedTaskData.projectId = pendingTaskProjectContext.projectId;
+        }
+        if (preparedTaskData.categoryId === undefined && pendingTaskProjectContext.categoryId) {
+          preparedTaskData.categoryId = pendingTaskProjectContext.categoryId;
+        }
+        if (!preparedTaskData.color) {
+          preparedTaskData.color = pendingTaskProjectContext.color;
+          preparedTaskData.colorTint =
+            COLOR_NAME_TO_TINT_CLASS[pendingTaskProjectContext.color] || preparedTaskData.colorTint;
+        }
+      }
 
       // Ensure scheduledStart matches date + time when created/edited via TrainingForm/StudyForm/OtherForm
       if (
@@ -366,6 +394,11 @@ export default function App() {
           },
         });
         showToast(`Updated "${preparedTaskData.title}" (Ctrl+Z to Undo)`);
+        setActiveModal(null);
+        setActiveTask(null);
+        setSelectedTime(undefined);
+        setPendingTaskProjectContext(null);
+        return updatedTask;
       } else {
         const res = await authenticatedFetch('/api/tasks', {
           method: 'POST',
@@ -399,13 +432,20 @@ export default function App() {
             setTasks((prev) => [...prev, recreated]);
           },
         });
-        showToast(`Scheduled "${preparedTaskData.title}" (Ctrl+Z to Undo)`);
+        showToast(
+          savedTask.scheduledStart
+            ? `Scheduled "${preparedTaskData.title}" (Ctrl+Z to Undo)`
+            : `Added "${preparedTaskData.title}" (Ctrl+Z to Undo)`
+        );
+        setActiveModal(null);
+        setActiveTask(null);
+        setSelectedTime(undefined);
+        setPendingTaskProjectContext(null);
+        return savedTask;
       }
-      setActiveModal(null);
-      setActiveTask(null);
-      setSelectedTime(undefined);
     } catch (err) {
       console.error('Failed to save task:', err);
+      return null;
     }
   };
 
@@ -550,8 +590,185 @@ export default function App() {
     return created;
   };
 
-  // Real-time checklist toggle update to MongoDB with Undo/Redo support
-  const handleUpdateTask = async (taskId: string, updatedFields: Partial<Task>) => {
+  const handleCreateProject = async (payload: CreateProjectPayload): Promise<Project | null> => {
+    try {
+      const res = await authenticatedFetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to create project');
+      }
+      const created: Project = data.project || data;
+      setProjects((prev) => [...prev, created]);
+      showToast(`Created project "${created.title}"`);
+      return created;
+    } catch (err) {
+      console.error('Failed to create project:', err);
+      showToast(err instanceof Error ? err.message : 'Failed to create project');
+      return null;
+    }
+  };
+
+  const handleUpdateProject = async (
+    projectId: string,
+    patch: Partial<Project>
+  ): Promise<Project | null> => {
+    try {
+      const res = await authenticatedFetch(`/api/projects/${projectId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to update project');
+      }
+      const updated: Project = data.project || data;
+      setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+      return updated;
+    } catch (err) {
+      console.error('Failed to update project:', err);
+      showToast(err instanceof Error ? err.message : 'Failed to update project');
+      return null;
+    }
+  };
+
+  const handleDeleteProject = async (
+    projectId: string,
+    mode: 'deleteTasks' | 'unassignTasks'
+  ): Promise<void> => {
+    try {
+      const res = await authenticatedFetch(`/api/projects/${projectId}?mode=${mode}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to delete project');
+      }
+      const deletedIds = new Set<string>(
+        Array.isArray(data?.deletedProjectIds) ? data.deletedProjectIds : [projectId]
+      );
+      setProjects((prev) => prev.filter((p) => !deletedIds.has(p.id)));
+      if (mode === 'deleteTasks') {
+        setTasks((prev) => prev.filter((t) => !t.projectId || !deletedIds.has(t.projectId)));
+      } else {
+        setTasks((prev) =>
+          prev.map((t) => (t.projectId && deletedIds.has(t.projectId) ? { ...t, projectId: null } : t))
+        );
+      }
+      showToast('Project deleted');
+    } catch (err) {
+      console.error('Failed to delete project:', err);
+      showToast(err instanceof Error ? err.message : 'Failed to delete project');
+    }
+  };
+
+  const handleReorderProjects = async (
+    items: Array<{ id: string; parentId?: string | null; order: number }>
+  ): Promise<void> => {
+    try {
+      const res = await authenticatedFetch('/api/projects/reorder', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to reorder sub-projects');
+      }
+      if (Array.isArray(data?.flat)) {
+        setProjects(data.flat);
+      }
+    } catch (err) {
+      console.error('Failed to reorder projects:', err);
+      showToast(err instanceof Error ? err.message : 'Failed to reorder sub-projects');
+    }
+  };
+
+  const handleAddProjectNote = async (projectId: string, text: string): Promise<void> => {
+    const res = await authenticatedFetch(`/api/projects/${projectId}/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || 'Failed to add note');
+    }
+    const updated: Project = data.project || data;
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+    showToast('Added note');
+  };
+
+  const handleUpdateProjectNote = async (
+    projectId: string,
+    noteId: string,
+    text: string
+  ): Promise<void> => {
+    const res = await authenticatedFetch(`/api/projects/${projectId}/notes/${noteId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || 'Failed to update note');
+    }
+    const updated: Project = data.project || data;
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+    showToast('Updated note');
+  };
+
+  const handleDeleteProjectNote = async (projectId: string, noteId: string): Promise<void> => {
+    const res = await authenticatedFetch(`/api/projects/${projectId}/notes/${noteId}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || 'Failed to delete note');
+    }
+    const updated: Project = data.project || data;
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+    showToast('Deleted note');
+  };
+
+  const handleOpenProject = useCallback((projectId: string) => {
+    setSelectedProjectId(projectId);
+    setActiveTab('projects');
+  }, []);
+
+  const handleOpenStructuredTaskModal = useCallback(
+    (project: Project, categoryKind: CategoryKind) => {
+      const today = getTodayInfo();
+      setSelectedDay(today.dayName);
+      setSelectedDate(today.dateStr);
+      setSelectedTime(undefined);
+      setActiveTask(null);
+      setPendingTaskProjectContext({
+        projectId: project.id,
+        color: project.color,
+        categoryId: project.categoryId,
+      });
+      if (categoryKind === 'training') {
+        setActiveModal('training-form');
+      } else if (categoryKind === 'studying') {
+        setActiveModal('study-form');
+      } else {
+        setActiveModal('other-form');
+      }
+    },
+    []
+  );
+
+  // Real-time checklist toggle & schedule update to MongoDB with Undo/Redo support
+  const handleUpdateTask = async (
+    taskId: string,
+    updatedFields: Partial<Task>,
+    historyLabel?: string
+  ) => {
     try {
       const existingTask = tasks.find((t) => t.id === taskId);
       const syncedFields: Partial<Task> = { ...updatedFields };
@@ -578,6 +795,14 @@ export default function App() {
               : undefined,
             completed: existingTask.completed,
             status: existingTask.status,
+            scheduledStart: existingTask.scheduledStart ?? null,
+            durationMinutes: existingTask.durationMinutes,
+            duration: existingTask.duration,
+            day: existingTask.day,
+            date: existingTask.date,
+            time: existingTask.time,
+            color: existingTask.color,
+            colorTint: existingTask.colorTint,
           }
         : {};
 
@@ -603,7 +828,7 @@ export default function App() {
 
       if (existingTask) {
         pushHistory({
-          label: `Updated "${existingTask.title}"`,
+          label: historyLabel || `Updated "${existingTask.title}"`,
           undo: async () => {
             setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...prevSnapshot } : t)));
             setActiveTask((prev) =>
@@ -631,9 +856,12 @@ export default function App() {
             });
           },
         });
+        if (historyLabel) {
+          showToast(`${historyLabel} (Ctrl+Z to Undo)`);
+        }
       }
     } catch (err) {
-      console.error('Failed to update task checklist:', err);
+      console.error('Failed to update task:', err);
     }
   };
 
@@ -664,6 +892,7 @@ export default function App() {
     setSelectedDay(day);
     setSelectedDate(dateStr || getYmdForDayOfWeek(day));
     setSelectedTime(undefined);
+    setPendingTaskProjectContext(null);
     setActiveTask(null);
     setActiveModal('task-chooser');
   };
@@ -672,6 +901,7 @@ export default function App() {
     setSelectedDay(day);
     setSelectedDate(dateStr);
     setSelectedTime(timeStr);
+    setPendingTaskProjectContext(null);
     setActiveTask(null);
     setActiveModal('task-chooser');
   };
@@ -679,6 +909,7 @@ export default function App() {
   const handleOpenModal = (modal: ModalState) => {
     setActiveTask(null);
     setSelectedTime(undefined);
+    setPendingTaskProjectContext(null);
     const today = getTodayInfo();
     setSelectedDay(today.dayName);
     setSelectedDate(today.dateStr);
@@ -753,6 +984,19 @@ export default function App() {
           tasks={tasks}
           categories={categories}
           projects={projects}
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
+          selectedProjectId={selectedProjectId}
+          onSelectProjectId={setSelectedProjectId}
+          onProjectClick={handleOpenProject}
+          onCreateProject={handleCreateProject}
+          onUpdateProject={handleUpdateProject}
+          onDeleteProject={handleDeleteProject}
+          onReorderProjects={handleReorderProjects}
+          onAddProjectNote={handleAddProjectNote}
+          onUpdateProjectNote={handleUpdateProjectNote}
+          onDeleteProjectNote={handleDeleteProjectNote}
+          onOpenStructuredTaskModal={handleOpenStructuredTaskModal}
           viewMode={viewMode}
           onChangeViewMode={handleViewModeChange}
           onOpenModal={handleOpenModal}
@@ -833,6 +1077,7 @@ export default function App() {
           setActiveModal(null);
           setActiveTask(null);
           setSelectedTime(undefined);
+          setPendingTaskProjectContext(null);
         }}
         title={activeTask ? 'Edit Training Session' : 'New Training Session'}
         badge={
@@ -848,11 +1093,20 @@ export default function App() {
           defaultDay={selectedDay}
           defaultDate={selectedDate}
           defaultTime={selectedTime}
+          defaultProjectId={!activeTask ? pendingTaskProjectContext?.projectId : undefined}
+          defaultColor={!activeTask ? pendingTaskProjectContext?.color : undefined}
+          defaultColorTint={
+            !activeTask && pendingTaskProjectContext
+              ? COLOR_NAME_TO_TINT_CLASS[pendingTaskProjectContext.color]
+              : undefined
+          }
+          defaultCategoryId={!activeTask ? pendingTaskProjectContext?.categoryId : undefined}
           onSave={handleSaveTask}
           onClose={() => {
             setActiveModal(null);
             setActiveTask(null);
             setSelectedTime(undefined);
+            setPendingTaskProjectContext(null);
           }}
         />
       </ModalContainer>
@@ -863,6 +1117,7 @@ export default function App() {
           setActiveModal(null);
           setActiveTask(null);
           setSelectedTime(undefined);
+          setPendingTaskProjectContext(null);
         }}
         title={activeTask ? 'Edit Study Session' : 'New Study Session'}
         badge={
@@ -878,11 +1133,20 @@ export default function App() {
           defaultDay={selectedDay}
           defaultDate={selectedDate}
           defaultTime={selectedTime}
+          defaultProjectId={!activeTask ? pendingTaskProjectContext?.projectId : undefined}
+          defaultColor={!activeTask ? pendingTaskProjectContext?.color : undefined}
+          defaultColorTint={
+            !activeTask && pendingTaskProjectContext
+              ? COLOR_NAME_TO_TINT_CLASS[pendingTaskProjectContext.color]
+              : undefined
+          }
+          defaultCategoryId={!activeTask ? pendingTaskProjectContext?.categoryId : undefined}
           onSave={handleSaveTask}
           onClose={() => {
             setActiveModal(null);
             setActiveTask(null);
             setSelectedTime(undefined);
+            setPendingTaskProjectContext(null);
           }}
         />
       </ModalContainer>
@@ -893,6 +1157,7 @@ export default function App() {
           setActiveModal(null);
           setActiveTask(null);
           setSelectedTime(undefined);
+          setPendingTaskProjectContext(null);
         }}
         title={activeTask ? 'Edit Activity' : 'New Activity'}
         badge={
@@ -908,11 +1173,20 @@ export default function App() {
           defaultDay={selectedDay}
           defaultDate={selectedDate}
           defaultTime={selectedTime}
+          defaultProjectId={!activeTask ? pendingTaskProjectContext?.projectId : undefined}
+          defaultColor={!activeTask ? pendingTaskProjectContext?.color : undefined}
+          defaultColorTint={
+            !activeTask && pendingTaskProjectContext
+              ? COLOR_NAME_TO_TINT_CLASS[pendingTaskProjectContext.color]
+              : undefined
+          }
+          defaultCategoryId={!activeTask ? pendingTaskProjectContext?.categoryId : undefined}
           onSave={handleSaveTask}
           onClose={() => {
             setActiveModal(null);
             setActiveTask(null);
             setSelectedTime(undefined);
+            setPendingTaskProjectContext(null);
           }}
         />
       </ModalContainer>

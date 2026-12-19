@@ -1,5 +1,6 @@
 import { useState, useEffect, FormEvent } from 'react';
-import { Task, DayOfWeek, GoalItem } from '../../types';
+import { AllowedColorName, Task, DayOfWeek, GoalItem } from '../../types';
+import { COLOR_NAME_TO_TINT_CLASS } from '../../utils/colorThemes';
 import { ClockTimePicker } from './ClockTimePicker';
 import {
   getTodayInfo,
@@ -14,11 +15,26 @@ interface OtherFormProps {
   defaultDay?: DayOfWeek;
   defaultDate?: string;
   defaultTime?: string;
+  defaultProjectId?: string | null;
+  defaultColor?: AllowedColorName;
+  defaultColorTint?: string;
+  defaultCategoryId?: string | null;
   onSave: (task: Omit<Task, 'id'>) => void;
   onClose: () => void;
 }
 
-export function OtherForm({ initialTask, defaultDay, defaultDate, defaultTime, onSave, onClose }: OtherFormProps) {
+export function OtherForm({
+  initialTask,
+  defaultDay,
+  defaultDate,
+  defaultTime,
+  defaultProjectId,
+  defaultColor,
+  defaultColorTint,
+  defaultCategoryId,
+  onSave,
+  onClose,
+}: OtherFormProps) {
   const autonomousToday = getTodayInfo();
   const initialDay: DayOfWeek =
     initialTask?.day ||
@@ -36,7 +52,11 @@ export function OtherForm({ initialTask, defaultDay, defaultDate, defaultTime, o
   const [date, setDate] = useState<string>(initialDate);
   const [time, setTime] = useState(initialTask?.time || defaultTime || '06:00 PM');
   const [duration, setDuration] = useState(initialTask?.duration || '30 min');
-  const [colorTint, setColorTint] = useState(initialTask?.colorTint || 'bg-[#fed7aa]');
+  const [colorTint, setColorTint] = useState(
+    initialTask?.colorTint ||
+      defaultColorTint ||
+      (defaultColor ? COLOR_NAME_TO_TINT_CLASS[defaultColor] : 'bg-[#fed7aa]')
+  );
   const [notes, setNotes] = useState(initialTask?.details?.notes || '');
 
   // Checklist for other tasks (starts empty)
@@ -83,6 +103,9 @@ export function OtherForm({ initialTask, defaultDay, defaultDate, defaultTime, o
       time,
       duration,
       colorTint,
+      ...(defaultProjectId !== undefined && !initialTask ? { projectId: defaultProjectId } : {}),
+      ...(defaultColor && !initialTask ? { color: defaultColor } : {}),
+      ...(defaultCategoryId && !initialTask ? { categoryId: defaultCategoryId } : {}),
       subtitle: tag,
       details: { tag, notes, goals, date, isoDate: `${date}T18:00:00.000Z` },
     });
