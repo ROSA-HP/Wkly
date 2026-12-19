@@ -192,7 +192,8 @@ export function MobileDashboardView({
   const handleToggleTask = (e: React.MouseEvent, task: Task) => {
     e.stopPropagation();
     if (onUpdateTask) {
-      onUpdateTask(task.id, { completed: !task.completed });
+      const nextDone = !(task.completed || task.status === 'done');
+      onUpdateTask(task.id, { completed: nextDone, status: nextDone ? 'done' : 'todo' });
     }
   };
 
@@ -205,16 +206,16 @@ export function MobileDashboardView({
   return (
     <div className="w-full min-h-screen bg-[#fcf9f8] dark:bg-[#121620] flex flex-col relative transition-colors font-display">
       {/* Top App Bar Navigation */}
-      <header className="px-3 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between border-b-2 border-black dark:border-[#383F50] bg-white dark:bg-[#161922] transition-colors gap-2">
-          <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
-            <div className="w-7 h-7 bg-[#d8b4fe] dark:bg-[#7c3aed] text-black dark:text-white brutal-border brutal-shadow-sm flex items-center justify-center font-black text-sm">
+      <header className="px-2.5 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between border-b-2 border-black dark:border-[#383F50] bg-white dark:bg-[#161922] transition-colors gap-1.5 w-full overflow-hidden">
+          <div className="flex items-center space-x-1 sm:space-x-2 shrink-0">
+            <div className="w-7 h-7 bg-[#d8b4fe] dark:bg-[#7c3aed] text-black dark:text-white brutal-border brutal-shadow-sm flex items-center justify-center font-black text-sm shrink-0">
               W
             </div>
-            <span className="font-extrabold tracking-tight text-base sm:text-lg text-slate-900 dark:text-[#F3F4F6]">
+            <span className="hidden sm:inline font-extrabold tracking-tight text-base sm:text-lg text-slate-900 dark:text-[#F3F4F6]">
               Wkly
             </span>
             {onSwitchToTimeline && (
-              <div className="flex items-center bg-[#f6f3f2] dark:bg-[#1E232E] brutal-border rounded overflow-hidden text-[9px] font-black ml-1">
+              <div className="flex items-center bg-[#f6f3f2] dark:bg-[#1E232E] brutal-border rounded overflow-hidden text-[9px] font-black ml-0.5 sm:ml-1">
                 <span className="px-1.5 py-0.5 bg-[#8B5CF6] text-white">Cards</span>
                 <button
                   type="button"
@@ -236,7 +237,7 @@ export function MobileDashboardView({
             )}
           </div>
 
-          <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
+          <div className="flex items-center space-x-1 sm:space-x-2 shrink-0">
             {/* Week navigation chevron buttons */}
             <div className="flex items-center brutal-border brutal-shadow-sm rounded overflow-hidden bg-[#f6f3f2] dark:bg-[#1E232E]">
               <button
@@ -248,7 +249,8 @@ export function MobileDashboardView({
                 ◀
               </button>
               <div className="text-[10px] sm:text-[11px] font-black px-1.5 sm:px-2 py-0.5 text-slate-900 dark:text-[#F3F4F6] whitespace-nowrap">
-                Week {currentWeekNumber}
+                <span className="sm:hidden">W{currentWeekNumber}</span>
+                <span className="hidden sm:inline">Week {currentWeekNumber}</span>
               </div>
               <button
                 type="button"

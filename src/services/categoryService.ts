@@ -1,7 +1,13 @@
 import mongoose from 'mongoose';
 import { Category, ALLOWED_CATEGORY_KINDS } from '../db/models/Category.js';
 import { ALLOWED_COLORS, Task } from '../db/models/Task.js';
-import { fallbackCategories, fallbackTasks, FallbackCategory } from '../db/memoryStore.js';
+import { Project } from '../db/models/Project.js';
+import {
+  fallbackCategories,
+  fallbackProjects,
+  fallbackTasks,
+  FallbackCategory,
+} from '../db/memoryStore.js';
 import { sanitizeStringValue } from '../middleware/securityMiddleware.js';
 import { AllowedColorName, Category as CategoryDTO, CategoryKind } from '../types.js';
 
@@ -275,6 +281,10 @@ export async function deleteCategoryWithReassign(
       );
     }
 
+    await Project.updateMany(
+      { userId, categoryId },
+      { $set: { categoryId: reassignTo && reassignTo !== categoryId ? reassignTo : null } }
+    );
     await Category.deleteOne({ _id: categoryId, userId });
     return { deleted: true };
   }
@@ -303,6 +313,12 @@ export async function deleteCategoryWithReassign(
     for (const task of affected) {
       task.categoryId = targetCheck.category.id;
       task.category = mapKindToLegacyCategory(targetCheck.category.kind);
+    }
+  }
+
+  for (const proj of fallbackProjects) {
+    if (proj.userId === userId && proj.categoryId === categoryId) {
+      proj.categoryId = reassignTo && reassignTo !== categoryId ? reassignTo : null;
     }
   }
 

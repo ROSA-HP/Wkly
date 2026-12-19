@@ -259,6 +259,13 @@ router.post(
  */
 router.post('/demo-session', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(404).json({
+        error: 'Demo session endpoint is disabled in production.',
+        code: 'DEMO_SESSION_DISABLED',
+      });
+    }
+
     const demoEmail = 'rosa.athlete@stanford.edu';
     await initDemoUser();
     let userId = 'demo-athlete-1';

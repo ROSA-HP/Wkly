@@ -1150,6 +1150,82 @@ async function main() {
       }
     );
 
+    // =========================================================================
+    // 9. PHASE 4 AUTH HARDENING: DEMO CREDENTIALS & PROD DEMO-SESSION GUARD
+    // =========================================================================
+    await runCheck(
+      '9. Phase 4 Auth Hardening',
+      'No Hard-Coded Demo Credentials in Client & Demo Session Disabled in Production',
+      async () => {
+        const apiSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/api.ts'), 'utf8');
+        assert.equal(
+          apiSrc.includes('password123'),
+          false,
+          'src/utils/api.ts must not contain hard-coded demo passwords'
+        );
+        assert.equal(
+          apiSrc.includes('rosa.athlete@stanford.edu'),
+          false,
+          'src/utils/api.ts must not contain hard-coded demo emails'
+        );
+
+        const loginSrc = fs.readFileSync(
+          path.join(process.cwd(), 'src/components/views/LoginView.tsx'),
+          'utf8'
+        );
+        assert.equal(
+          loginSrc.includes('password123'),
+          false,
+          'LoginView.tsx must not contain hard-coded demo passwords'
+        );
+
+        const prevNodeEnv = process.env.NODE_ENV;
+        try {
+          process.env.NODE_ENV = 'production';
+          const prodRes = await fetch(`${baseUrl}/api/users/demo-session`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+          });
+          assert.equal(prodRes.status, 404);
+          const prodBody = await prodRes.json();
+          assert.equal(prodBody.code, 'DEMO_SESSION_DISABLED');
+        } finally {
+          process.env.NODE_ENV = prevNodeEnv;
+        }
+
+        // Also verify deleting a category with projects updates Project.categoryId to null/reassignTo
+        const projCatRes = await fetch(`${baseUrl}/api/categories`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+          body: JSON.stringify({ name: 'TempProjCat', color: 'Mint', icon: 'tag', kind: 'other' }),
+        });
+        assert.equal(projCatRes.status, 201);
+        const projCat = await projCatRes.json();
+
+        const projWithCat = await (
+          await fetch(`${baseUrl}/api/projects`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenUserA}` },
+            body: JSON.stringify({ title: 'Cat Cleanup Test', categoryId: projCat.id }),
+          })
+        ).json();
+
+        const delCatRes = await fetch(`${baseUrl}/api/categories/${projCat.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        assert.equal(delCatRes.status, 200);
+
+        const checkProjRes = await fetch(`${baseUrl}/api/projects/${projWithCat.id}`, {
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        });
+        const checkProjData = await checkProjRes.json();
+        assert.equal((checkProjData.project || checkProjData).categoryId, null);
+
+        return 'Confirmed 0 hard-coded client demo credentials, demo-session blocked (404) in production, and category delete clears linked Project.categoryId.';
+      }
+    );
+
     console.log('\n================================================================');
     console.log(` ALL ${results.length}/${results.length} SECURITY CHECKS PASSED SUCCESSFULLY!`);
     console.log('================================================================');

@@ -332,9 +332,18 @@ export const TimelineDayRow = React.memo(function TimelineDayRow({
                   {timeRangeLabel}
                 </span>
                 {project && widthPx >= 115 && (
-                  <span className="text-[8.5px] font-bold text-slate-600 dark:text-[#D1D5DB] truncate max-w-[45%]">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onProjectClick?.(project.id);
+                    }}
+                    title={`Open project: ${project.title}`}
+                    className="text-[8.5px] font-bold text-slate-700 dark:text-[#D1D5DB] hover:underline truncate max-w-[48%] cursor-pointer"
+                  >
                     · {project.title}
-                  </span>
+                  </button>
                 )}
               </div>
 

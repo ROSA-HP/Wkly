@@ -31,21 +31,7 @@ export async function ensureAuthToken(): Promise<string> {
         }
       }
     } catch {
-      // Fallback: try regular login
-      try {
-        const loginRes = await fetch('/api/users/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: 'rosa.athlete@stanford.edu', password: 'password123' }),
-        });
-        if (loginRes.ok) {
-          const loginData = await loginRes.json();
-          if (loginData.token) {
-            localStorage.setItem('token', loginData.token);
-            return loginData.token;
-          }
-        }
-      } catch {}
+      // Demo session disabled or backend unreachable; caller should show login screen.
     } finally {
       isRefreshing = false;
       refreshPromise = null;

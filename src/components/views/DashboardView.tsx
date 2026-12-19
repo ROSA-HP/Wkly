@@ -75,6 +75,10 @@ interface DashboardViewProps {
   ) => Promise<void> | void;
   onQuickAddUnscheduledTask: (payload: QuickAddTaskPayload) => Promise<void> | void;
   onCreateCategory: (payload: CreateCategoryPayload) => Promise<Category | null>;
+  onOpenSearch?: () => void;
+  onOpenTodaySummary?: () => void;
+  onOpenCategoryManager?: () => void;
+  todayAlertCount?: number;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -140,6 +144,10 @@ export function DashboardView({
   onScheduleOrMoveTask,
   onQuickAddUnscheduledTask,
   onCreateCategory,
+  onOpenSearch,
+  onOpenTodaySummary,
+  onOpenCategoryManager,
+  todayAlertCount = 0,
   canUndo,
   canRedo,
   onUndo,
@@ -358,18 +366,51 @@ export function DashboardView({
                   </button>
                 </div>
               </div>
-              {onToggleDarkMode && (
-                <button
-                  type="button"
-                  onClick={onToggleDarkMode}
-                  title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Night Mode'}
-                  className="w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] flex items-center justify-center shadow-[1.5px_1.5px_0px_#000] cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[16px] leading-none">
-                    {isDarkMode ? 'light_mode' : 'dark_mode'}
-                  </span>
-                </button>
-              )}
+              <div className="flex items-center gap-1.5">
+                {onOpenSearch && (
+                  <button
+                    type="button"
+                    onClick={onOpenSearch}
+                    title="Search"
+                    aria-label="Open Global Search"
+                    className="w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] flex items-center justify-center shadow-[1.5px_1.5px_0px_#000] cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px] leading-none">
+                      search
+                    </span>
+                  </button>
+                )}
+                {onOpenTodaySummary && (
+                  <button
+                    type="button"
+                    onClick={onOpenTodaySummary}
+                    title="Today Summary"
+                    aria-label="Open Today Summary"
+                    className="relative w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] flex items-center justify-center shadow-[1.5px_1.5px_0px_#000] cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px] leading-none">
+                      today
+                    </span>
+                    {todayAlertCount > 0 && (
+                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-white text-[9px] font-black border border-black flex items-center justify-center">
+                        {todayAlertCount > 9 ? '9+' : todayAlertCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {onToggleDarkMode && (
+                  <button
+                    type="button"
+                    onClick={onToggleDarkMode}
+                    title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Night Mode'}
+                    className="w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] flex items-center justify-center shadow-[1.5px_1.5px_0px_#000] cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px] leading-none">
+                      {isDarkMode ? 'light_mode' : 'dark_mode'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </header>
             <ProjectsView
               projects={projects}
@@ -626,6 +667,41 @@ export function DashboardView({
               <span>Add Task</span>
             </button>
 
+            {/* Global Search (Ctrl+K) */}
+            {onOpenSearch && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                title="Search tasks, projects & notes (Ctrl+K)"
+                aria-label="Open Global Search"
+                className="w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] hover:bg-slate-100 dark:hover:bg-[#2A3346] flex items-center justify-center shadow-[2px_2px_0px_#000] cursor-pointer transition-transform active:translate-x-0.5 active:translate-y-0.5 shrink-0"
+              >
+                <span className="material-symbols-outlined text-[16px] leading-none">
+                  search
+                </span>
+              </button>
+            )}
+
+            {/* Today Summary */}
+            {onOpenTodaySummary && (
+              <button
+                type="button"
+                onClick={onOpenTodaySummary}
+                title="Today Summary (scheduled, overdue & 7-day deadlines)"
+                aria-label="Open Today Summary"
+                className="relative w-8 h-8 rounded-lg border-2 border-black dark:border-[#383F50] bg-white dark:bg-[#1E232E] text-slate-900 dark:text-[#F3F4F6] hover:bg-slate-100 dark:hover:bg-[#2A3346] flex items-center justify-center shadow-[2px_2px_0px_#000] cursor-pointer transition-transform active:translate-x-0.5 active:translate-y-0.5 shrink-0"
+              >
+                <span className="material-symbols-outlined text-[16px] leading-none">
+                  today
+                </span>
+                {todayAlertCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black border border-black flex items-center justify-center leading-none">
+                    {todayAlertCount > 9 ? '9+' : todayAlertCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             {/* Dark / Light Mode Toggle */}
             {onToggleDarkMode && (
               <button
@@ -772,6 +848,20 @@ export function DashboardView({
                   );
                 })}
 
+                {onOpenCategoryManager && (
+                  <button
+                    type="button"
+                    onClick={onOpenCategoryManager}
+                    title="Manage Categories (rename, recolor, delete)"
+                    aria-label="Manage Categories"
+                    className="px-2 py-1 border-2 border-black dark:border-[#383F50] rounded bg-white dark:bg-[#161922] text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-100 dark:hover:bg-[#2A3346] shadow-[1.5px_1.5px_0px_#000] flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-[15px] leading-none">
+                      tune
+                    </span>
+                  </button>
+                )}
+
                 {/* Optional Project Filter */}
                 {projects.length > 0 && (
                   <div className="flex items-center gap-1 ml-1 pl-2 border-l-2 border-black/15 dark:border-white/15 shrink-0">
@@ -877,6 +967,8 @@ export function DashboardView({
                       <DayColumn
                         day={day}
                         tasks={getTasksForDay(day)}
+                        categories={categories}
+                        projects={projects}
                         deadlineProjects={getDeadlinesForYmd(projects, day.dateStr)}
                         onProjectClick={onProjectClick}
                         onTaskClick={onTaskClick}

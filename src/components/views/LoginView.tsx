@@ -6,11 +6,41 @@ interface LoginViewProps {
 }
 
 export function LoginView({ onLogin }: LoginViewProps) {
-  const [email, setEmail] = useState('rosa.athlete@stanford.edu');
-  const [password, setPassword] = useState('password123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [isRegistering, setIsRegistering] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [demoAvailable, setDemoAvailable] = useState(
+    !(import.meta as { env?: { PROD?: boolean } }).env?.PROD
+  );
+
+  const performDemoSession = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const response = await fetch('/api/users/demo-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (response.status === 404 || response.status === 403) {
+        setDemoAvailable(false);
+        setError('Demo access is disabled in this environment.');
+        return;
+      }
+      const data = await response.json();
+      if (!response.ok || !data.token) {
+        setError(data.error || 'Could not start demo session');
+        return;
+      }
+      localStorage.setItem('token', data.token);
+      onLogin();
+    } catch {
+      setError('Failed to connect to backend server.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const performLogin = async (targetEmail: string, targetPass: string) => {
     setLoading(true);
@@ -226,23 +256,23 @@ export function LoginView({ onLogin }: LoginViewProps) {
               </span>
             </div>
 
-            {!isRegistering && (
+            {!isRegistering && demoAvailable && (
               <>
-                {/* 1-Click Instant Demo Access */}
+                {/* 1-Click Dev Demo Access (disabled in production) */}
                 <button
                   type="button"
                   disabled={loading}
-                  onClick={() => performLogin('rosa.athlete@stanford.edu', 'password123')}
+                  onClick={performDemoSession}
                   className="w-full py-3 px-4 bg-[#FEF08A] hover:bg-yellow-200 dark:bg-[#292312] dark:hover:bg-[#383019] text-slate-900 dark:text-[#FBBF24] border-2 border-black dark:border-[#FBBF24] rounded-lg shadow-[3px_3px_0px_#000] neo-btn flex items-center justify-center gap-2 font-display font-black text-xs cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-[17px] text-slate-900 dark:text-[#FBBF24]">bolt</span>
                   <span>
                     {loading
                       ? 'Entering Planner...'
-                      : '1-Click Instant Demo Login (Stanford Athlete)'}
+                      : '1-Click Instant Demo Session'}
                   </span>
                   <span className="text-[10px] bg-black dark:bg-[#0B0D11] text-white dark:text-[#FBBF24] border border-transparent dark:border-[#FBBF24] px-2 py-0.5 rounded font-mono">
-                    Real Data
+                    Dev Only
                   </span>
                 </button>
 
@@ -276,11 +306,6 @@ export function LoginView({ onLogin }: LoginViewProps) {
                   <label className="block text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-[#F3F4F6]">
                     Secret Password
                   </label>
-                  {!isRegistering && (
-                    <span className="text-[11px] font-bold text-slate-500 dark:text-[#9CA3AF]">
-                      Default: password123
-                    </span>
-                  )}
                 </div>
                 <div className="relative">
                   <input

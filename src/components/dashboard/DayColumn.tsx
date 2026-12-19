@@ -1,12 +1,17 @@
-import { Task, DayOfWeek, Project } from '../../types';
+import { Task, DayOfWeek, Project, Category } from '../../types';
 import { COLOR_NAME_THEMES as SHARED_COLOR_THEMES } from '../../utils/colorThemes';
 import { DayInfo, extractExercises } from '../../utils/dateUtils';
+import { resolveCategoryForTask } from '../../utils/timelineUtils';
+import { formatProjectBreadcrumb } from '../../utils/workspaceUtils';
 
 export type { DayInfo };
 
 interface TaskCardProps {
   key?: string;
   task: Task;
+  categories?: Category[];
+  projects?: Project[];
+  onProjectClick?: (projectId: string) => void;
   onClick: () => void;
 }
 
@@ -113,11 +118,29 @@ function getCardThemeClasses(task: Task): {
   return COLOR_NAME_THEMES.Yellow;
 }
 
-export function TaskCard({ task, onClick }: TaskCardProps) {
+export function TaskCard({
+  task,
+  categories = [],
+  projects = [],
+  onProjectClick,
+  onClick,
+}: TaskCardProps) {
   const { cardClasses, badgeClasses } = getCardThemeClasses(task);
   const rawDynamicFields = task.fields || task.details?.fields || [];
   const canvasFields = task.canvasFields || task.details?.canvasFields || [];
   const exercises = extractExercises(task);
+  const resolvedCategory = categories.length > 0 ? resolveCategoryForTask(task, categories) : null;
+  const categoryLabel =
+    canvasFields.length > 0
+      ? 'CANVAS'
+      : resolvedCategory
+      ? resolvedCategory.name.toUpperCase()
+      : task.category;
+  const projectBreadcrumb =
+    task.projectId && projects.length > 0
+      ? formatProjectBreadcrumb(task.projectId, projects)
+      : '';
+  const isDone = Boolean(task.completed || task.status === 'done');
 
   // Avoid repeating Exercise/Weight/Sets/Reps as text lines when exercise drill pills are already rendered
   const dynamicFields =
@@ -130,22 +153,47 @@ export function TaskCard({ task, onClick }: TaskCardProps) {
   return (
     <div
       onClick={onClick}
-      className={`p-2.5 ${cardClasses} border-2 rounded-lg shadow-[3px_3px_0px_#000] neo-btn cursor-pointer font-display flex flex-col gap-1.5 transition-colors min-w-0 overflow-hidden`}
+      className={`p-2.5 ${cardClasses} border-2 rounded-lg shadow-[3px_3px_0px_#000] neo-btn cursor-pointer font-display flex flex-col gap-1.5 transition-colors min-w-0 overflow-hidden ${
+        isDone ? 'opacity-75' : ''
+      }`}
     >
       <div className="flex items-center justify-between gap-1.5 mb-0.5 min-w-0">
         <span
           className={`px-1.5 py-0.5 border rounded uppercase tracking-wide text-[9px] font-black leading-tight truncate max-w-[58%] ${badgeClasses}`}
         >
-          {canvasFields.length > 0 ? 'CANVAS' : task.category}
+          {categoryLabel}
         </span>
         <span className="text-slate-700 dark:text-[#9CA3AF] font-mono text-[9.5px] font-bold whitespace-nowrap shrink-0">
           {task.time}
         </span>
       </div>
 
-      <h4 className="font-extrabold text-xs leading-snug text-slate-900 dark:text-[#F3F4F6] break-words min-w-0">
+      <h4
+        className={`font-extrabold text-xs leading-snug break-words min-w-0 ${
+          isDone
+            ? 'line-through text-slate-500 dark:text-[#9CA3AF]'
+            : 'text-slate-900 dark:text-[#F3F4F6]'
+        }`}
+      >
         {task.title || task.taskName || task.fixedData?.taskName}
       </h4>
+
+      {projectBreadcrumb && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (task.projectId) onProjectClick?.(task.projectId);
+          }}
+          title={projectBreadcrumb}
+          className="inline-flex items-center gap-1 self-start max-w-full text-[9px] font-bold text-slate-700 dark:text-[#D1D5DB] hover:underline cursor-pointer"
+        >
+          <span className="material-symbols-outlined text-[11px] leading-none shrink-0">
+            folder_special
+          </span>
+          <span className="truncate">{projectBreadcrumb}</span>
+        </button>
+      )}
 
       {exercises.length > 0 && (
         <div className="mt-0.5 space-y-1 min-w-0">
@@ -233,6 +281,8 @@ interface DayColumnProps {
   key?: string;
   day: DayInfo;
   tasks: Task[];
+  categories?: Category[];
+  projects?: Project[];
   deadlineProjects?: Project[];
   onTaskClick: (task: Task) => void;
   onAddTask: (day: DayOfWeek, dateStr: string) => void;
@@ -270,6 +320,8 @@ function getStartMinutes(task: Task): number {
 export function DayColumn({
   day,
   tasks,
+  categories = [],
+  projects = [],
   deadlineProjects = [],
   onTaskClick,
   onAddTask,
@@ -345,7 +397,14 @@ export function DayColumn({
 
         <div className="space-y-2.5">
           {sortedTasks.map((task) => (
-            <TaskCard key={task.id} task={task} onClick={() => onTaskClick(task)} />
+            <TaskCard
+              key={task.id}
+              task={task}
+              categories={categories}
+              projects={projects}
+              onProjectClick={onProjectClick}
+              onClick={() => onTaskClick(task)}
+            />
           ))}
 
           <button
